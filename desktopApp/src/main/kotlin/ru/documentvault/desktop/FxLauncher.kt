@@ -60,10 +60,11 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private lateinit var changeMode: Button
     private val documentDragFormat = (javafx.scene.input.DataFormat.lookupMimeType("application/x-documentvault-document") ?: javafx.scene.input.DataFormat("application/x-documentvault-document"))
     private var draggedDocument: String? = null
+    private var dragIds = emptyList<String>()
     private var draggedAccount: String? = null
     private var draggedGeneration = -1L
     private var activeOcrId: String? = null
-    private val knownServerIds = mutableSetOf<String>()
+    private val knownRevisions = mutableMapOf<String, String>()
     private var syncChecking = false
     private var syncTimer: javafx.animation.Timeline? = null
     private lateinit var stage: Stage
@@ -173,23 +174,38 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         val heading = HBox(12.0, pageHeading, spring(), button("+ Добавить файл", true, ::upload)).apply { alignment = Pos.CENTER_LEFT }
         emptyTitle.styleClass.add("section-title"); emptyHint.styleClass.add("muted")
         list.placeholder = VBox(8.0, VaultArtwork.icon("files"), emptyTitle, emptyHint).apply { alignment = Pos.CENTER }
-        list.setOnKeyPressed { if (it.code == javafx.scene.input.KeyCode.ENTER && !busy && list.selectionModel.selectedItem != null) preview() }
+        list.selectionModel.selectionMode = SelectionMode.MULTIPLE
+        list.setOnKeyPressed { event ->
+            if (!busy && list.selectionModel.selectedItem != null) when (event.code) {
+                javafx.scene.input.KeyCode.ENTER -> preview()
+                javafx.scene.input.KeyCode.DELETE -> confirmDelete()
+                javafx.scene.input.KeyCode.ESCAPE -> list.selectionModel.clearSelection()
+                else -> Unit
+            }
+        }
         list.setCellFactory {
             object : ListCell<String>() {
+                private fun targetRow() {
+                    if (!list.selectionModel.isSelected(index)) list.selectionModel.clearAndSelect(index)
+                }
                 private val menu = ContextMenu().apply {
                     vaultStyle()
-                    fun item(title: String, action: () -> Unit) = MenuItem(title).apply { setOnAction { if (!isEmpty && !busy) { list.selectionModel.select(index); action() } } }
+                    setOnShowing {
+                        val group = list.selectionModel.selectedItems.size > 1
+                        items.forEach { it.isVisible = !group || it.text in setOf("Переместить в папку", "Удалить") }
+                    }
+                    fun item(title: String, action: () -> Unit) = MenuItem(title).apply { setOnAction { if (!isEmpty && !busy) { targetRow(); action() } } }
                     items.addAll(item("Открыть документ", ::preview), item("Просмотр с текстом OCR", ::previewWithOcr), SeparatorMenuItem(), item("Переименовать", ::renameDocument), item("Редактировать текст OCR", ::editOcr),
                         item("Переместить в папку", ::chooseFolder), item("Изменить срок", ::editExpiry), item("Распознать заново", ::analyze), item("Сохранить файл", ::download), item("Экспорт PDF / PNG / JPG", ::exportDocument), SeparatorMenuItem(), item("Удалить", ::confirmDelete).apply { styleClass.add("danger") })
                 }
                 init {
                     setOnDragDetected { event -> if (!isEmpty && beginDocumentDrag(item)) {
-                        list.selectionModel.select(index); val content = javafx.scene.input.ClipboardContent(); content[documentDragFormat] = item
+                        targetRow(); val content = javafx.scene.input.ClipboardContent(); content[documentDragFormat] = item
                         startDragAndDrop(javafx.scene.input.TransferMode.MOVE).setContent(content); event.consume()
                     } }
                     setOnDragDone { clearDocumentDrag() }
-                    setOnContextMenuRequested { if (!isEmpty) list.selectionModel.select(index) }
-                    setOnMouseClicked { event -> if (!isEmpty && event.button == javafx.scene.input.MouseButton.PRIMARY && event.clickCount == 2 && !busy) { list.selectionModel.select(index); preview() } }
+                    setOnContextMenuRequested { if (!isEmpty) targetRow() }
+                    setOnMouseClicked { event -> if (!isEmpty && event.button == javafx.scene.input.MouseButton.PRIMARY && event.clickCount == 2 && !busy) { list.selectionModel.clearAndSelect(index); preview() } }
                 }
                 override fun updateItem(item: String?, empty: Boolean) {
                     super.updateItem(item, empty)
@@ -212,7 +228,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                     }
                     val more = Button("", VaultArtwork.icon("more")).apply {
                         styleClass.add("quiet"); accessibleText = "Действия с файлом $name"; tooltip = Tooltip("Действия")
-                        setOnAction { if (!busy) { list.selectionModel.select(index); menu.show(this, javafx.geometry.Side.BOTTOM, 0.0, 2.0) } }
+                        setOnAction { if (!busy) { targetRow(); menu.show(this, javafx.geometry.Side.BOTTOM, 0.0, 2.0) } }
                     }
                     graphic = HBox(14.0, symbol, info, whenDue, more).apply {
                         alignment = Pos.CENTER_LEFT; prefWidthProperty().bind(list.widthProperty().subtract(52.0))
@@ -238,11 +254,22 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         VBox.setVgrow(list, Priority.ALWAYS)
         count.styleClass.add("muted")
         val docHeader = HBox(10.0, Label("Файлы").apply { styleClass.add("section-title") }, count, spring(),
-            label("Двойной щелчок открывает файл")).apply { alignment = Pos.CENTER_LEFT }
+            label("Ctrl / Shift — выбрать несколько")).apply { alignment = Pos.CENTER_LEFT }
         val card = VBox(10.0, docHeader, list).apply { styleClass.add("card"); VBox.setVgrow(this, Priority.ALWAYS); minHeight = 110.0 }
         val actions = FlowPane(8.0, 8.0).apply {
             children.addAll(button("Открыть", false, ::preview), button("Сохранить файл", false, ::download),
                 button("Распознать текст", false, ::analyze), button("Изменить срок", false, ::editExpiry))
+            val single = children.toList()
+            val summary = Label()
+            val group = listOf(summary, button("Переместить", false, ::chooseFolder),
+                button("Удалить", false, ::confirmDelete).apply { styleClass.add("danger") },
+                button("Снять выделение", false) { list.selectionModel.clearSelection() })
+            fun updateActions() {
+                val n = list.selectionModel.selectedItems.size
+                summary.text = "Выбрано файлов: $n"
+                children.setAll(if (n > 1) group else single)
+            }
+            list.selectionModel.selectedItems.addListener(javafx.collections.ListChangeListener { updateActions() })
             visibleProperty().bind(list.selectionModel.selectedItemProperty().isNotNull)
             managedProperty().bind(visibleProperty())
         }
@@ -410,7 +437,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         accessGeneration++
         javafx.stage.Window.getWindows().toList().filterIsInstance<Stage>().filter { it.owner === stage }.forEach { it.hide() }
         previewWindows.toList().forEach { it.close() }; recoveryInput.clear(); key?.fill(0); key = null
-        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownServerIds.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
+        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownRevisions.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
         updateAuthState(); status.text = "Хранилище заблокировано."
     }
     private fun enableHello() {
@@ -443,47 +470,79 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         val current = token ?: return
         task("Выходим из аккаунта…", { api.logout(current) }) { token = null; identity = null; lock(); status.text = "Вы вышли из аккаунта." }
     }
-    private data class Listing(val ids: List<String>, val metadata: Map<String, com.fasterxml.jackson.databind.JsonNode>, val remindersOk: Boolean)
-    private fun refresh() {
+    private data class Listing(val ids: List<String>, val metadata: Map<String, com.fasterxml.jackson.databind.JsonNode>, val remindersOk: Boolean, val revisions: Map<String, String>)
+    private fun refresh() = refreshWithStatus(null)
+    private fun refreshWithStatus(summary: String?) {
         val current = token ?: return error("Сначала войдите в аккаунт.")
         val secret = key?.copyOf(); val account = identity
+        val preview = allIds.isEmpty()
+        val generation = accessGeneration
         task("Обновляем документы…", {
             try {
-                val ids = api.list(current)
-                val meta = if (secret == null) emptyMap() else ids.mapNotNull { id -> api.metadata(current, id)?.let { encrypted ->
-                    val plain = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray())
-                    try { id to mapper.readTree(plain) } finally { plain.fill(0) }
-                } }.toMap()
+                val ids = mutableListOf<String>()
+                val revisions = mutableMapOf<String, String>()
+                val meta = linkedMapOf<String, com.fasterxml.jackson.databind.JsonNode>()
+                if (secret == null || account == null) ids.addAll(api.list(current))
+                else {
+                    val cache = ru.documentvault.sync.MetadataSync(
+                        java.nio.file.Path.of(System.getProperty("user.home"), ".documentvault", "metadata"), account)
+                    val read = ru.documentvault.sync.MetadataSync.Row { id, encrypted ->
+                        ids.add(id)
+                        revisions[id] = ru.documentvault.sync.MetadataSync.revision(encrypted)
+                        if (encrypted != null) {
+                            val plain = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray())
+                            try { meta[id] = mapper.readTree(plain) } finally { plain.fill(0) }
+                        }
+                    }
+                    if (preview && cache.preview(read)) {
+                        val snapshot = Listing(ids.toList(), meta.toMap(), true, revisions.toMap())
+                        Platform.runLater {
+                            if (generation == accessGeneration && token == current && key != null && stage.isShowing) {
+                                showListing(snapshot)
+                                status.text = "Сохранённый список. Проверяем изменения…"
+                            }
+                        }
+                    }
+                    ids.clear(); meta.clear(); revisions.clear()
+                    cache.sync(api.inventory(current), read)
+                }
                 val ok = if (secret != null && account != null && System.getProperty("os.name").startsWith("Windows")) runCatching {
                     WindowsReminderStore().replaceAccount(account, meta.mapNotNull { (id, v) -> v.path("expiry").asText("").takeIf(String::isNotBlank)?.let { id to LocalDate.parse(it) } }.toMap())
                 }.isSuccess else true
-                Listing(ids, meta, ok)
+                Listing(ids, meta, ok, revisions)
             } finally { secret?.fill(0) }
         }) { result ->
-            knownServerIds.clear(); knownServerIds.addAll(result.ids)
-            names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear()
-            result.metadata.forEach { (id, value) ->
-                val folder = value.path("folder").asText("")
-                if (value.path("recordType").asText("") == "documentvault.folder.v1") { if (folder.isNotBlank()) savedFolders.add(folder); return@forEach }
-                if (folder.isNotBlank()) folders[id] = folder
-                value.path("name").asText("").takeIf(String::isNotBlank)?.let { names[id] = it }
-                value.path("text").asText("").takeIf(String::isNotBlank)?.let { texts[id] = it }
-                value.path("expiry").asText("").takeIf(String::isNotBlank)?.let { dates[id] = LocalDate.parse(it) }
-            }
-            allIds.clear(); allIds.addAll(result.ids.filter { result.metadata[it]?.path("recordType")?.asText() != "documentvault.folder.v1" }); renderFolders(); filter()
-            status.text = if (result.remindersOk) "Документы обновлены." else "Документы обновлены, но напоминания не синхронизированы."
+            showListing(result)
+            status.text = (summary ?: "Документы обновлены.") + if (result.remindersOk) "" else " Напоминания не синхронизированы."
             notifyExpiries()
         }
+    }
+
+    private fun showListing(result: Listing) {
+        knownRevisions.clear(); knownRevisions.putAll(result.revisions)
+        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear()
+        result.metadata.forEach { (id, value) ->
+            val folder = value.path("folder").asText("")
+            if (value.path("recordType").asText("") == "documentvault.folder.v1") { if (folder.isNotBlank()) savedFolders.add(folder); return@forEach }
+            if (folder.isNotBlank()) folders[id] = folder
+            value.path("name").asText("").takeIf(String::isNotBlank)?.let { names[id] = it }
+            value.path("text").asText("").takeIf(String::isNotBlank)?.let { texts[id] = it }
+            value.path("expiry").asText("").takeIf(String::isNotBlank)?.let { dates[id] = LocalDate.parse(it) }
+        }
+        allIds.clear(); allIds.addAll(result.ids.filter { result.metadata[it]?.path("recordType")?.asText() != "documentvault.folder.v1" }); renderFolders(); filter()
     }
     private fun checkForRemoteChanges() {
         val current = token ?: return
         if (key == null || busy || syncChecking || draggedDocument != null) return
-        val known = knownServerIds.toSet(); syncChecking = true
+        val known = knownRevisions.toMap(); syncChecking = true
         executor.execute {
             val changed = runCatching {
-                val remote = api.list(current).toSet()
-                // Upload and metadata are separate requests. Wait until new records are complete.
-                remote != known && (remote - known).all { api.metadata(current, it) != null }
+                val remote = api.revisions(current)
+                // Older servers omit revisions. New documents can arrive before their metadata.
+                val changed = remote.keys != known.keys || remote.any { (id, rev) -> rev != null && known[id] != rev }
+                changed && (remote.keys - known.keys).all { id ->
+                    remote[id]?.isNotEmpty() ?: (api.metadata(current, id) != null)
+                }
             }.getOrDefault(false)
             Platform.runLater {
                 syncChecking = false
@@ -502,6 +561,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             selectedFolder == "" -> "Без папки"
             else -> selectedFolder
         }
+        list.selectionModel.clearSelection()
         documents.setAll(allIds.filter { id ->
             if (q.isEmpty()) selectedFolder == null || folders.getOrDefault(id, "") == selectedFolder
             else OcrSearch.matches("${names[id] ?: id} ${texts[id] ?: ""}", q)
@@ -560,18 +620,21 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     }
     private fun beginDocumentDrag(id: String?): Boolean {
         if (id == null || id !in allIds || key == null || token == null || identity == null || busy) return false
+        dragIds = list.selectionModel.selectedItems.toList().takeIf { id in it } ?: listOf(id)
         draggedDocument = id; draggedAccount = identity; draggedGeneration = accessGeneration
         return true
     }
     private fun canDropDocument(id: String?, folder: String): Boolean =
         id != null && id == draggedDocument && id in allIds && draggedAccount == identity && draggedGeneration == accessGeneration &&
-            token != null && key != null && !busy && (folder.isEmpty() || folder in savedFolders || folder in folders.values) && folders.getOrDefault(id, "") != folder
+            token != null && key != null && !busy && (folder.isEmpty() || folder in savedFolders || folder in folders.values) &&
+            dragIds.all { it in allIds } && dragIds.any { folders.getOrDefault(it, "") != folder }
     private fun completeDocumentDrop(id: String?, folder: String): Boolean {
         if (!canDropDocument(id, folder)) return false
-        clearDocumentDrag(); moveDocument(id!!, folder); return true
+        val ids = dragIds
+        clearDocumentDrag(); moveDocuments(ids, folder); return true
     }
     private fun clearDocumentDrag() {
-        draggedDocument = null; draggedAccount = null; draggedGeneration = -1L
+        dragIds = emptyList(); draggedDocument = null; draggedAccount = null; draggedGeneration = -1L
         val highlight = javafx.css.PseudoClass.getPseudoClass("drop-target")
         (folderBar.children + folderCards.children).forEach { it.pseudoClassStateChanged(highlight, false) }
     }
@@ -599,11 +662,16 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     }
     private data class FolderChoice(val folder: String, val label: String) { override fun toString() = label }
     private fun chooseFolder() {
-        val id = selected() ?: return
+        val ids = list.selectionModel.selectedItems.toList()
+        if (ids.isEmpty()) return
         val options = listOf(FolderChoice("", "Без папки (корень)")) + (savedFolders + folders.values).filter(String::isNotBlank).distinct().sorted().map { FolderChoice(it, it) }
         val dialog = ChoiceDialog(options.first(), options).apply { initOwner(stage); title = "Переместить документ"; headerText = "Выберите папку"; themeDialog(this) }
         val chosen = dialog.showAndWait().orElse(null) ?: return
-        moveDocument(id, chosen.folder)
+        moveDocuments(ids, chosen.folder)
+    }
+    private fun moveDocuments(ids: List<String>, folder: String) {
+        if (ids.size == 1) return moveDocument(ids.single(), folder)
+        batchDocuments(ids.filter { folders.getOrDefault(it, "") != folder }, folder)
     }
     private fun moveDocument(id: String, folder: String) {
         if (id !in allIds || key == null || token == null || busy) return
@@ -613,7 +681,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         }
     }
 
-    private fun selected(): String? = list.selectionModel.selectedItem ?: run { error("Выберите документ."); null }
+    private fun selected(): String? = list.selectionModel.selectedItems.singleOrNull() ?: run { error("Выберите один документ."); null }
     private fun upload() {
         val current = token ?: return error("Сначала войдите в аккаунт."); val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище.")
         val file = FileChooser().apply { title = "Выберите документ" }.showOpenDialog(stage) ?: run { secret.fill(0); return }
@@ -766,10 +834,11 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         val page = javafx.scene.Group(image, highlights)
         val scroll = ScrollPane(page).apply { isFitToWidth = false; isFitToHeight = false; isPannable = false; prefViewportWidth = 760.0; prefViewportHeight = 620.0; styleClass.add("preview-pane") }
         var selection = layout?.let(::OcrTextSelection); var selectionStart = -1; var selectionEnd = -1; var selecting = false
+        var anchorChar = -1; var focusChar = -1
         fun drawSelection() {
             highlights.children.clear()
             val width = image.boundsInLocal.width; val height = image.boundsInLocal.height
-            selection?.selected(selectionStart, selectionEnd)?.forEach { word ->
+            selection?.selected(selectionStart, selectionEnd, anchorChar, focusChar)?.forEach { word ->
                 val x = word.left * width; val y = word.top * height
                 val highlight = javafx.scene.shape.Rectangle(x, y, (word.right - word.left) * width, (word.bottom - word.top) * height)
                 highlight.fill = javafx.scene.paint.Color.rgb(100, 150, 255, 0.38)
@@ -780,7 +849,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         }
         image.boundsInLocalProperty().addListener { _, _, _ -> drawSelection() }
         fun copySelection() {
-            val text = selection?.text(selectionStart, selectionEnd).orEmpty()
+            val text = selection?.text(selectionStart, selectionEnd, anchorChar, focusChar).orEmpty()
             if (text.isNotEmpty()) { val content = javafx.scene.input.ClipboardContent(); content.putString(text); javafx.scene.input.Clipboard.getSystemClipboard().setContent(content); status.text = "Текст скопирован." }
         }
         val pageLabel = Label(""); val previous = Button("Назад"); val next = Button("Далее"); val smaller = Button("−"); val larger = Button("+"); val fit = Button("По ширине")
@@ -834,13 +903,32 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         var dragX = 0.0; var dragY = 0.0; var startH = 0.0; var startV = 0.0
         image.setOnMousePressed { event -> if (event.button == javafx.scene.input.MouseButton.PRIMARY) {
             val hit = if (image.boundsInLocal.width > 0 && image.boundsInLocal.height > 0) selection?.hit(event.x / image.boundsInLocal.width, event.y / image.boundsInLocal.height) ?: -1 else -1
-            if (hit >= 0) { selectionStart = hit; selectionEnd = hit; selecting = true; drawSelection(); image.cursor = javafx.scene.Cursor.TEXT; event.consume(); return@setOnMousePressed }
+            if (hit >= 0) {
+                val layer = selection ?: return@setOnMousePressed
+                selectionStart = hit; selectionEnd = hit
+                anchorChar = layer.character(hit, event.x / image.boundsInLocal.width)
+                focusChar = anchorChar
+                if (event.clickCount >= 2) {
+                    val range = layer.wordRange(hit, anchorChar)
+                    anchorChar = range.first; focusChar = range.last
+                }
+                selecting = true; drawSelection(); image.cursor = javafx.scene.Cursor.TEXT
+                event.consume(); return@setOnMousePressed
+            }
+            selectionStart = -1; selectionEnd = -1; drawSelection()
             selecting = false
             dragX = event.sceneX; dragY = event.sceneY; startH = scroll.hvalue; startV = scroll.vvalue
             image.cursor = javafx.scene.Cursor.CLOSED_HAND; event.consume()
         } }
         image.setOnMouseDragged { event -> if (event.isPrimaryButtonDown) {
-            if (selecting) { selectionEnd = selection?.nearest(event.x / image.boundsInLocal.width, event.y / image.boundsInLocal.height) ?: -1; drawSelection(); event.consume(); return@setOnMouseDragged }
+            if (selecting) {
+                val x = event.x / image.boundsInLocal.width
+                selection?.let { layer ->
+                    selectionEnd = layer.nearest(x, event.y / image.boundsInLocal.height)
+                    if (selectionEnd >= 0) focusChar = layer.character(selectionEnd, x)
+                }
+                drawSelection(); event.consume(); return@setOnMouseDragged
+            }
             val overflowX = (image.boundsInParent.width - scroll.viewportBounds.width).coerceAtLeast(0.0)
             val overflowY = (image.boundsInParent.height - scroll.viewportBounds.height).coerceAtLeast(0.0)
             if (overflowX > 0) scroll.hvalue = (startH - (event.sceneX - dragX) / overflowX).coerceIn(0.0, 1.0)
@@ -906,13 +994,53 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище.")
         task(message, {
             try {
-                val existing = api.metadata(current, id)?.let { encrypted -> val plain = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray()); try { mapper.readTree(plain) } finally { plain.fill(0) } }
-                val data = if (existing is ObjectNode) existing.deepCopy() else mapper.createObjectNode(); update(data)
-                val plain = mapper.writeValueAsBytes(data); try { api.saveMetadata(current, id, VaultCrypto.encrypt(secret, plain, "metadata:$id".toByteArray())) } finally { plain.fill(0) }
+                writeMetadata(current, secret, id, update)
             } finally { secret.fill(0) }
         }) { complete() }
     }
+    private fun writeMetadata(current: String, secret: ByteArray, id: String, update: (ObjectNode) -> Unit) {
+        val existing = api.metadata(current, id)?.let { encrypted -> val plain = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray()); try { mapper.readTree(plain) } finally { plain.fill(0) } }
+        val data = if (existing is ObjectNode) existing.deepCopy() else mapper.createObjectNode(); update(data)
+        val plain = mapper.writeValueAsBytes(data); try { api.saveMetadata(current, id, VaultCrypto.encrypt(secret, plain, "metadata:$id".toByteArray())) } finally { plain.fill(0) }
+    }
+
+    private fun batchDocuments(ids: List<String>, folder: String?) {
+        val current = token ?: return
+        if (busy || ids.isEmpty() || ids.any { it !in allIds }) return
+        val secret = key?.copyOf() ?: return
+        task(if (folder == null) "Удаляем документы…" else "Перемещаем документы…", {
+            var completed = 0
+            try {
+                for (id in ids) {
+                    if (Thread.currentThread().isInterrupted) break
+                    if (folder == null) api.delete(current, id)
+                    else writeMetadata(current, secret, id) { it.put("folder", folder) }
+                    completed++
+                }
+            } catch (e: Exception) {
+                if (completed == 0) throw e
+            } finally { secret.fill(0) }
+            completed
+        }) { completed ->
+            val summary = if (completed < ids.size) "Операция прервана. Выполнено: $completed из ${ids.size}."
+                else if (folder == null) "Удалено файлов: $completed." else "Перемещено файлов: $completed."
+            refreshWithStatus(summary)
+        }
+    }
+
     private fun confirmDelete() {
+        val ids = list.selectionModel.selectedItems.toList()
+        if (ids.size > 1) {
+            val remove = ButtonType("Удалить", ButtonBar.ButtonData.OK_DONE)
+            val dialog = Alert(Alert.AlertType.CONFIRMATION,
+                "Выбранные файлы будут удалены со всех устройств. Восстановить их не получится.",
+                ButtonType.CANCEL, remove).apply {
+                initOwner(stage); title = "Удаление файлов"; headerText = "Удалить выбранные файлы (${ids.size})?"
+                themeDialog(this)
+            }
+            if (dialog.showAndWait().orElse(ButtonType.CANCEL) == remove) batchDocuments(ids, null)
+            return
+        }
         val id = selected() ?: return; if (key == null) return error("Сначала разблокируйте хранилище.")
         val answer = Alert(Alert.AlertType.CONFIRMATION, "«${names[id] ?: id}» будет удалён с сервера и со всех устройств. Восстановить его не получится.", ButtonType.CANCEL, ButtonType.OK).apply { initOwner(stage); title = "Удалить документ?"; headerText = "Удалить документ?"; themeDialog(this) }.showAndWait().orElse(ButtonType.CANCEL)
         if (answer != ButtonType.OK) return

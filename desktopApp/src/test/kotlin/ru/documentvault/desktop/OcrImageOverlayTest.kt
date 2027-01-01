@@ -9,6 +9,19 @@ import kotlin.test.assertTrue
 
 class OcrImageOverlayTest {
     private val json = ObjectMapper()
+    @Test fun `partial lines copy and highlight in both directions`() {
+        val layer = OcrTextSelection(json.readTree("""{"words":[["Строка текста",0.1,0.2,0.9,0.25],["цифры 123",0.1,0.4,0.8,0.45]],"rises":[0.1,0]}"""))
+        assertEquals("рока тек", layer.text(0, 0, 2, 9))
+        assertEquals("рока тек", layer.text(0, 0, 9, 2))
+        assertEquals("текста\nциф", layer.text(1, 0, 2, 7))
+        val part = layer.selected(0, 0, 2, 3).single()
+        assertTrue(part.left > .1 && part.right < .9 && part.rise in .001..0.09)
+        assertEquals(2, layer.character(0, part.left + .00001))
+        val unicode = ru.documentvault.ocr.TextSpan("е\u0308🚀б") { 1.0 }
+        assertEquals("е\u0308", unicode.slice(0, 0))
+        assertEquals("🚀", unicode.slice(1, 1))
+    }
+
     @Test fun `covers the interword gap and exposes one selection box per line`() {
         val source = BufferedImage(600, 200, BufferedImage.TYPE_INT_RGB)
         source.createGraphics().apply { color = Color.WHITE; fillRect(0, 0, 600, 200); dispose() }

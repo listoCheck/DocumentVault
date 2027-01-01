@@ -87,6 +87,7 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
             post("/v1/sessions") { login(it) }
             delete("/v1/sessions/current") { logout(it) }
             get("/v1/vault") { vault(it) }
+            post("/v1/metadata-sync") { syncMetadata(it) }
             get("/v1/documents") { listDocuments(it) }
             post("/v1/documents") { upload(it) }
             get("/v1/documents/{id}") { download(it) }
@@ -206,11 +207,43 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
         } }
     }
 
+    private fun syncMetadata(ctx: Context) {
+        val user = accountId(ctx)
+        val body = ctx.bodyAsBytes()
+        if (body.size > 512 * 1024) throw BadRequestResponse("Invalid inventory")
+        val known = body.toString(Charsets.US_ASCII).lineSequence().filter { it.length == 80 }.toHashSet()
+        val hash = MessageDigest.getInstance("SHA-256")
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val buffer = java.io.ByteArrayOutputStream()
+        val sql = """SELECT d.id, m.ciphertext FROM documents d LEFT JOIN document_metadata m
+            ON m.document_id = d.id WHERE d.account_id = ? ORDER BY d.created_at DESC, d.id"""
+        java.io.DataOutputStream(buffer).use { out ->
+            connection().use { db -> db.prepareStatement(sql).use { s ->
+                s.setString(1, user)
+                s.executeQuery().use { r ->
+                    while (r.next()) {
+                        val id = r.getString(1)
+                        out.writeUTF(id)
+                        val bytes = r.getBytes(2)
+                        when {
+                            bytes == null -> out.writeInt(0)
+                            "$id:${encoder.encodeToString(hash.digest(bytes))}" in known -> out.writeInt(-1)
+                            buffer.size() + bytes.size > 4 * 1024 * 1024 -> out.writeInt(-2)
+                            else -> { out.writeInt(bytes.size); out.write(bytes) }
+                        }
+                    }
+                }
+            } }
+            out.writeUTF("")
+        }
+        ctx.header("Cache-Control", "no-store").contentType("application/octet-stream").result(buffer.toByteArray())
+    }
+
     private fun listDocuments(ctx: Context) {
         val user = accountId(ctx)
         val documents = mutableListOf<Map<String, Any>>()
-        connection().use { db -> db.prepareStatement("SELECT id, created_at FROM documents WHERE account_id = ? ORDER BY created_at DESC, id").use { s ->
-            s.setString(1, user); s.executeQuery().use { r -> while (r.next()) documents.add(mapOf("id" to r.getString(1), "createdAt" to r.getLong(2))) }
+        connection().use { db -> db.prepareStatement("SELECT d.id, d.created_at, hex(substr(m.ciphertext, 1, 13)) FROM documents d LEFT JOIN document_metadata m ON m.document_id = d.id WHERE d.account_id = ? ORDER BY d.created_at DESC, d.id").use { s ->
+            s.setString(1, user); s.executeQuery().use { r -> while (r.next()) documents.add(mapOf("id" to r.getString(1), "createdAt" to r.getLong(2), "revision" to r.getString(3))) }
         } }
         ctx.header("Cache-Control", "no-store").contentType("application/json").result(json.writeValueAsString(documents))
     }

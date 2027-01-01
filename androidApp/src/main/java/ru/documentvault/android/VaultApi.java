@@ -67,6 +67,21 @@ public final class VaultApi {
             return VaultCrypto.decrypt(key, Base64.getDecoder().decode(vault.getString("wrappedKey")), "master-key");
         } finally { if (key != null) Arrays.fill(key, (byte) 0); Arrays.fill(password, '\0'); }
     }
+    public ru.documentvault.sync.MetadataSync.Remote inventory(String token) {
+        return new ru.documentvault.sync.MetadataSync.Remote() {
+            public byte[] delta(byte[] known) throws Exception {
+                try { return request("POST", "/v1/metadata-sync", known, token, null, false); }
+                catch (HttpFailure e) { if (e.status == 404 || e.status == 405) return null; throw e; }
+            }
+            public java.util.List<String> ids() throws Exception {
+                JSONArray list = list(token);
+                java.util.List<String> ids = new java.util.ArrayList<>();
+                for (int i = 0; i < list.length(); i++) ids.add(list.getJSONObject(i).getString("id"));
+                return ids;
+            }
+            public byte[] get(String id) throws Exception { return metadata(token, id); }
+        };
+    }
     public JSONArray list(String token) throws Exception { return new JSONArray(new String(request("GET", "/v1/documents", null, token, null, false), StandardCharsets.UTF_8)); }
     public void upload(String token, String id, byte[] ciphertext) throws Exception { request("POST", "/v1/documents", ciphertext, token, id, false); }
     public byte[] download(String token, String id) throws Exception { return request("GET", "/v1/documents/" + id, null, token, null, false); }

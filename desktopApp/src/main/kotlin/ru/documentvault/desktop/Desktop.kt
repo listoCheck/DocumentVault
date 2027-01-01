@@ -12,7 +12,11 @@ import java.awt.Dimension
 import javax.swing.border.EmptyBorder
 import javax.swing.border.CompoundBorder
 import javax.swing.border.LineBorder
+import java.io.IOException
+import java.net.ConnectException
 import java.net.URI
+import java.net.http.HttpConnectTimeoutException
+import java.net.http.HttpTimeoutException
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -36,20 +40,43 @@ class ApiException(val status: Int) : RuntimeException(when (status) {
     else -> "Ошибка сервера: HTTP $status"
 })
 
+// Retry only a login that timed out while establishing the connection. A response
+// timeout can mean the server already created a session, so never replay it.
+internal fun <T> sendVaultRequest(retryConnect: Boolean, send: () -> T): T {
+    var canRetry = retryConnect
+    while (true) {
+        try {
+            return send()
+        } catch (e: HttpConnectTimeoutException) {
+            if (!canRetry) throw IOException(
+                "Не удалось подключиться к серверу вовремя. Проверьте интернет и настройки VPN, затем повторите попытку.", e
+            )
+            canRetry = false
+        } catch (e: HttpTimeoutException) {
+            throw IOException("Сервер не ответил вовремя. Проверьте состояние операции перед повтором.", e)
+        } catch (e: ConnectException) {
+            throw IOException("Не удалось подключиться к серверу. Проверьте интернет и адрес сервера.", e)
+        }
+    }
+}
+
 class VaultApi(private val root: String = ROOT) {
     init {
         val uri = URI.create(root)
         require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null && uri.path.isNullOrEmpty()) { "Некорректный адрес сервера." }
         require(uri.scheme == "https" || (uri.scheme == "http" && uri.host.lowercase() in setOf("localhost", "127.0.0.1", "[::1]", "::1"))) { "Для удалённого сервера требуется HTTPS." }
     }
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     private fun request(method: String, path: String, bytes: ByteArray = byteArrayOf(), token: String? = null, documentId: String? = null, jsonBody: Boolean = false): ByteArray {
         val builder = HttpRequest.newBuilder(URI.create(root + path)).timeout(Duration.ofSeconds(60))
         if (token != null) builder.header("Authorization", "Bearer $token")
         if (documentId != null) builder.header("X-Document-Id", documentId)
         if (jsonBody) builder.header("Content-Type", "application/json")
         val publisher = if (bytes.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(bytes)
-        val response = client.send(builder.method(method, publisher).build(), HttpResponse.BodyHandlers.ofByteArray())
+        val request = builder.method(method, publisher).build()
+        val response = sendVaultRequest(retryConnect = method == "POST" && path == "/v1/sessions") {
+            client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+        }
         if (response.statusCode() !in 200..299) throw ApiException(response.statusCode())
         return response.body()
     }
@@ -75,7 +102,18 @@ class VaultApi(private val root: String = ROOT) {
             finally { key.fill(0) }
         } finally { password.fill('\u0000') }
     }
-    fun list(token: String): List<String> = json.readTree(request("GET", "/v1/documents", token = token)).map { it["id"].asText() }
+    fun inventory(token: String) = object : ru.documentvault.sync.MetadataSync.Remote {
+        override fun delta(known: ByteArray): ByteArray? = try {
+            request("POST", "/v1/metadata-sync", known, token)
+        } catch (e: ApiException) {
+            if (e.status == 404 || e.status == 405) null else throw e
+        }
+        override fun ids() = list(token)
+        override fun get(id: String) = metadata(token, id)
+    }
+    fun revisions(token: String) = json.readTree(request("GET", "/v1/documents", token = token))
+        .associate { it["id"].asText() to it.get("revision")?.asText() }
+    fun list(token: String): List<String> = revisions(token).keys.toList()
     fun upload(token: String, id: String, data: ByteArray) { request("POST", "/v1/documents", data, token, id) }
     fun download(token: String, id: String): ByteArray = request("GET", "/v1/documents/$id", token = token)
     fun metadata(token: String, id: String): ByteArray? = try { request("GET", "/v1/documents/$id/metadata", token = token) } catch (e: ApiException) { if (e.status == 404) null else throw e }

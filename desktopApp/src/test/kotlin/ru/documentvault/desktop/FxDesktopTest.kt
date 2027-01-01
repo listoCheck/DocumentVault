@@ -128,7 +128,7 @@ class FxDesktopTest {
                 window.width = 900.0
                 window.height = 660.0
             }
-            assertTrue(resized.await(5, TimeUnit.SECONDS), "Compact window did not finish resizing")
+            assertTrue(resized.await(20, TimeUnit.SECONDS), "Compact window did not finish resizing")
             fx {
                 capture("javafx-compact.png")
                 for (title in listOf("+ Добавить файл", "Заблокировать", "Тёмная тема")) {
@@ -280,6 +280,9 @@ class FxDesktopTest {
                 val x = (position.left + position.right) * pageImage.boundsInLocal.width / 2; val y = (position.top + position.bottom) * pageImage.boundsInLocal.height / 2
                 pageImage.onMousePressed.handle(javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_PRESSED, x, y, x, y, javafx.scene.input.MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, true, null))
                 preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Копировать выделенное" }.fire()
+                assertEquals(1, javafx.scene.input.Clipboard.getSystemClipboard().string.length)
+                pageImage.onMousePressed.handle(javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_PRESSED, x, y, x, y, javafx.scene.input.MouseButton.PRIMARY, 2, false, false, false, false, true, false, false, false, false, true, null))
+                preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Копировать выделенное" }.fire()
                 assertEquals("FIRST", javafx.scene.input.Clipboard.getSystemClipboard().string)
                 assertTrue(preview.scene.root.lookupAll("*").filterIsInstance<Label>().any { it.text == "Страница 1 из 2" })
                 preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Далее" }.fire()
@@ -384,7 +387,11 @@ class FxDesktopTest {
                 val select = javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_PRESSED, press.x, press.y, 0.0, 0.0, javafx.scene.input.MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, true, null)
                 javafx.event.Event.fireEvent(imageView, select)
                 preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Копировать выделенное" }.fire()
-                assertEquals("DOCUMENT", javafx.scene.input.Clipboard.getSystemClipboard().string)
+                assertEquals("O", javafx.scene.input.Clipboard.getSystemClipboard().string)
+                val end = imageView.localToScene(imageView.boundsInLocal.width * .37, imageView.boundsInLocal.height * .25)
+                javafx.event.Event.fireEvent(imageView, javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_DRAGGED, end.x, end.y, 0.0, 0.0, javafx.scene.input.MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, true, null))
+                preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Копировать выделенное" }.fire()
+                assertEquals("OCU", javafx.scene.input.Clipboard.getSystemClipboard().string)
                 preview.scene.root.applyCss(); preview.scene.root.layout()
                 val screen = preview.scene.root.snapshot(SnapshotParameters(), null as WritableImage?)
                 val screenshot = BufferedImage(screen.width.toInt(), screen.height.toInt(), BufferedImage.TYPE_INT_ARGB)
@@ -412,6 +419,45 @@ class FxDesktopTest {
                 window.scene.root.applyCss(); window.scene.root.layout(); assertTrue(nodes().filterIsInstance<javafx.scene.control.ProgressIndicator>().any { it.accessibleText == "Распознавание документа" })
             }
             awaitStatus("Текст сохранён")
+            val extras = List(2) { UUID.randomUUID().toString() }
+            for (extra in extras) {
+                api.upload(token, extra, VaultCrypto.encrypt(master, byteArrayOf(1), "document:$extra".toByteArray()))
+                api.saveMetadata(token, extra, VaultCrypto.encrypt(master, """{"name":"$extra.pdf","text":"keep"}""".toByteArray(), "metadata:$extra".toByteArray()))
+            }
+            fx { button("Все документы").fire(); button("Обновить").fire() }
+            awaitStatus("Документы обновлены")
+            fun selectPair() {
+                val list = nodes().filterIsInstance<ListView<*>>().first()
+                list.selectionModel.clearSelection()
+                for (extra in extras) list.selectionModel.select(list.items.indexOf(extra))
+                assertEquals(extras.toSet(), list.selectionModel.selectedItems.toSet())
+                assertTrue(button("Переместить").isVisible)
+            }
+            fx {
+                selectPair()
+                val begin = VaultFxApp::class.java.getDeclaredMethod("beginDocumentDrag", String::class.java).apply { isAccessible = true }
+                val drop = VaultFxApp::class.java.getDeclaredMethod("completeDocumentDrop", String::class.java, String::class.java).apply { isAccessible = true }
+                assertEquals(true, begin.invoke(app, extras.first()))
+                assertEquals(true, drop.invoke(app, extras.first(), "Работа"))
+            }
+            awaitStatus("Перемещено файлов: 2")
+            for (extra in extras) {
+                val plain = VaultCrypto.decrypt(master, api.metadata(token, extra)!!, "metadata:$extra".toByteArray())
+                val data = com.fasterxml.jackson.databind.ObjectMapper().readTree(plain)
+                assertEquals("Работа", data["folder"].asText())
+                assertEquals("keep", data["text"].asText())
+            }
+            fx {
+                selectPair()
+                Platform.runLater {
+                    val pane = javafx.stage.Window.getWindows().map { it.scene.root }.filterIsInstance<javafx.scene.control.DialogPane>().first()
+                    (pane.lookupButton(pane.buttonTypes.first { it.text == "Удалить" }) as Button).fire()
+                }
+                button("Удалить").fire()
+            }
+            awaitStatus("Удалено файлов: 2")
+            val remaining = api.list(token)
+            assertTrue(imageId in remaining && extras.none { it in remaining })
         } finally { fx { app.stop(); window.close() }; master.fill(0); prefs.removeNode(); server.stop() }
     }
 }

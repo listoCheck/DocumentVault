@@ -105,7 +105,7 @@ public final class DevicePreviewTest {
         try {
             runner.runOnMainSync(() -> { try { show.invoke(activity, data); } catch (ReflectiveOperationException e) { throw new AssertionError(e); } });
             runner.waitForIdleSync();
-            AtomicReference<ZoomImageView> zoomRef = new AtomicReference<>(); float[] points = {100, 175, 300, 175};
+            AtomicReference<ZoomImageView> zoomRef = new AtomicReference<>(); float[] points = {52, 175, 398, 175};
             long down = android.os.SystemClock.uptimeMillis();
             runner.runOnMainSync(() -> { try {
                 AlertDialog d = (AlertDialog) dialog.get(activity); ZoomImageView view = findZoom(d.getWindow().getDecorView()); assertNotNull(view); zoomRef.set(view);

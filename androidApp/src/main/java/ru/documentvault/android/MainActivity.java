@@ -58,7 +58,8 @@ public final class MainActivity extends FragmentActivity {
     private LinearLayout progressPanel, hero, accountTools, accountPanel;
     private final androidx.activity.OnBackPressedCallback navigateBack = new androidx.activity.OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
-            if (accountPanel.isShown()) setAccountOpen(false);
+            if (choosingFiles) exitSelection();
+            else if (accountPanel.isShown()) setAccountOpen(false);
             else if (creatingAccount && !busy) showLogin();
             else if (searchField.length() > 0) searchField.setText("");
         }
@@ -68,7 +69,7 @@ public final class MainActivity extends FragmentActivity {
         updateBackAction();
     }
     private void updateBackAction() {
-        navigateBack.setEnabled(creatingAccount || accountPanel.getVisibility() == View.VISIBLE ||
+        navigateBack.setEnabled(choosingFiles || creatingAccount || accountPanel.getVisibility() == View.VISIBLE ||
                 (masterKey != null && searchField.length() > 0));
     }
     private ScrollView screenScroll;
@@ -89,9 +90,17 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> documentFolders = new java.util.HashMap<>();
     private final java.util.Set<String> savedFolders = new java.util.TreeSet<>();
     private String selectedFolder = null;
+    private boolean choosingFiles;
+    private final java.util.Set<String> checkedFiles = new java.util.LinkedHashSet<>();
+    private LinearLayout batchBar;
+    private Button selectFiles, batchMove, batchDelete;
+    private TextView batchCount;
     private static final class DocumentDrag {
         final String id, account;
-        DocumentDrag(String id, String account) { this.id=id;this.account=account; }
+        final java.util.List<String> ids;
+        DocumentDrag(String id, String account, java.util.List<String> ids) {
+            this.id=id; this.account=account; this.ids=ids;
+        }
     }
     private DocumentDrag activeDocumentDrag;
     private String activeOcrId;
@@ -103,7 +112,7 @@ public final class MainActivity extends FragmentActivity {
     private Button biometricUnlock;
     private volatile boolean busy;
     private final android.os.Handler syncHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final java.util.Set<String> knownServerIds = new java.util.HashSet<>();
+    private final java.util.Map<String, String> knownRevisions = new java.util.HashMap<>();
     private boolean syncChecking;
     private final Runnable syncTick = new Runnable() {
         @Override public void run() { checkForRemoteChanges(); syncHandler.postDelayed(this, 5000); }
@@ -281,7 +290,15 @@ public final class MainActivity extends FragmentActivity {
         documentCount.setGravity(Gravity.CENTER);
         documentCount.setBackground(round(color(R.color.vault_selected), 12));
         documentCount.setMinWidth(dp(34)); documentCount.setPadding(dp(9), dp(5), dp(9), dp(5));
-        section.addView(documentCount); vaultPanel.addView(section);
+        section.addView(documentCount);
+        selectFiles = new Button(this); styleCompactButton(selectFiles);
+        selectFiles.setOnClickListener(v -> {
+            if (busy) return;
+            if (choosingFiles) exitSelection();
+            else { choosingFiles = true; renderDocuments(); }
+        });
+        section.addView(selectFiles);
+        vaultPanel.addView(section);
         space(vaultPanel, 12); documentList = column(); vaultPanel.addView(documentList);
         layout.addView(vaultPanel);
 
@@ -294,6 +311,18 @@ public final class MainActivity extends FragmentActivity {
             v.setPadding(edges.left, edges.top, edges.right, edges.bottom);
             return insets;
         });
+        batchBar = new LinearLayout(this);
+        batchBar.setGravity(Gravity.CENTER_VERTICAL);
+        batchBar.setPadding(dp(12), dp(6), dp(8), dp(6));
+        batchBar.setBackgroundColor(color(R.color.vault_surface));
+        batchCount = label("", 15, ink(), true);
+        batchBar.addView(batchCount, new LinearLayout.LayoutParams(0, -2, 1));
+        batchMove = batchButton("В папку", () -> chooseDestination(new java.util.ArrayList<>(checkedFiles)));
+        batchDelete = batchButton("Удалить", this::confirmBatchDelete);
+        batchDelete.setTextColor(color(R.color.vault_danger));
+        batchButton("×", this::exitSelection).setContentDescription("Снять выделение");
+        batchBar.setVisibility(View.GONE);
+        frame.addView(batchBar, new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         progressPanel = new LinearLayout(this); progressPanel.setGravity(Gravity.CENTER_VERTICAL); progressPanel.setPadding(dp(16), dp(12), dp(16), dp(12)); progressPanel.setBackground(round(0xff10392f, 16));
         android.widget.ProgressBar spinner = new android.widget.ProgressBar(this); spinner.setIndeterminate(true); spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xff91e3bf)); progressPanel.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));
         progressText = label("", 14, Color.WHITE, true); progressText.setPadding(dp(12), 0, 0, 0); progressPanel.addView(progressText);
@@ -409,6 +438,22 @@ public final class MainActivity extends FragmentActivity {
             status.setText("Аккаунт создан. Войдите с паролем входа.");
         });
     }
+    private Button batchButton(String text, Runnable action) {
+        Button b = new Button(this);
+        styleCompactButton(b); b.setText(text); b.setMinWidth(dp(48)); b.setMinimumWidth(dp(48));
+        b.setOnClickListener(v -> { if (!busy) action.run(); });
+        batchBar.addView(b);
+        return b;
+    }
+    private void exitSelection() {
+        checkedFiles.clear(); choosingFiles = false; renderDocuments();
+    }
+    private void toggleFile(String id) {
+        if (busy) return;
+        choosingFiles = true;
+        if (!checkedFiles.add(id)) checkedFiles.remove(id);
+        renderDocuments();
+    }
     private void renderDocuments() {
         renderFolders();
         documentList.removeAllViews();
@@ -424,6 +469,19 @@ public final class MainActivity extends FragmentActivity {
                     : OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) visible.add(i);
         }
         int matches = visible.size();
+        if (masterKey == null || matches == 0) choosingFiles = false;
+        java.util.Set<String> shown = new java.util.HashSet<>();
+        for (int i : visible) shown.add(documentIds[i]);
+        checkedFiles.retainAll(shown);
+        if (!choosingFiles) checkedFiles.clear();
+        selectFiles.setVisibility(matches == 0 ? View.GONE : View.VISIBLE);
+        selectFiles.setText(choosingFiles ? "Отмена" : "Выбрать");
+        batchBar.setVisibility(choosingFiles ? View.VISIBLE : View.GONE);
+        screenScroll.setPadding(0, 0, 0, choosingFiles ? dp(72) : 0);
+        batchCount.setText(String.valueOf(checkedFiles.size()));
+        batchCount.setContentDescription("Выбрано файлов: " + checkedFiles.size());
+        batchMove.setEnabled(!checkedFiles.isEmpty()); batchDelete.setEnabled(!checkedFiles.isEmpty());
+        updateBackAction();
         documentCount.setText(String.valueOf(matches));
         if (matches == 0 && !query.isEmpty()) {
             LinearLayout empty = card(); TextView hint = label("Ничего не найдено. Попробуйте другой запрос.", 14, muted(), false); hint.setGravity(Gravity.CENTER); empty.addView(hint); documentList.addView(empty); return;
@@ -440,12 +498,20 @@ public final class MainActivity extends FragmentActivity {
             row.setPadding(dp(14), dp(12), dp(4), dp(12)); row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBackground(pressable(color(R.color.vault_surface), 15));
             String type = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? "PDF" : "IMG";
-            if (id.equals(activeOcrId)) { android.widget.ProgressBar progress = new android.widget.ProgressBar(this); progress.setIndeterminate(true); progress.setContentDescription("Распознавание документа"); row.addView(progress, new LinearLayout.LayoutParams(dp(46), dp(46))); }
+            if (choosingFiles) {
+                android.widget.CheckBox check = new android.widget.CheckBox(this);
+                check.setChecked(checkedFiles.contains(id)); check.setContentDescription("Выбрать " + name);
+                check.setOnClickListener(v -> toggleFile(id));
+                row.addView(check, new LinearLayout.LayoutParams(dp(46), dp(48)));
+                if (checkedFiles.contains(id)) row.setBackground(pressable(color(R.color.vault_selected), 15));
+            } else if (id.equals(activeOcrId)) { android.widget.ProgressBar progress = new android.widget.ProgressBar(this); progress.setIndeterminate(true); progress.setContentDescription("Распознавание документа"); row.addView(progress, new LinearLayout.LayoutParams(dp(46), dp(46))); }
             else {
                 boolean pdf = type.equals("PDF");
                 TextView icon = label(type, 12, color(pdf ? R.color.vault_danger : R.color.vault_accent), true);
                 icon.setGravity(Gravity.CENTER);
                 icon.setBackground(round(color(pdf ? R.color.vault_danger_bg : R.color.vault_selected), 11));
+                icon.setOnClickListener(v -> toggleFile(id));
+                icon.setContentDescription("Выбрать " + name);
                 row.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(46)));
             }
             LinearLayout detail = column(); detail.setPadding(dp(12), 0, dp(2), 0);
@@ -467,8 +533,9 @@ public final class MainActivity extends FragmentActivity {
             more.setTextColor(muted()); more.setBackground(pressable(Color.TRANSPARENT, 14));
             more.setContentDescription("Действия с файлом " + name);
             more.setOnClickListener(v -> { if (!busy) showDocumentActions(id, name); });
+            more.setVisibility(choosingFiles ? View.GONE : View.VISIBLE);
             row.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            row.setOnClickListener(v -> { if (!busy) preview(id); });
+            row.setOnClickListener(v -> { if (choosingFiles) toggleFile(id); else if (!busy) preview(id); });
             row.setOnLongClickListener(v -> {
                 DocumentDrag drag=prepareDocumentDrag(id); if (drag==null) return false;
                 boolean started=v.startDragAndDrop(android.content.ClipData.newPlainText("DocumentVault",id),new android.view.View.DragShadowBuilder(v),drag,0);
@@ -526,17 +593,23 @@ public final class MainActivity extends FragmentActivity {
     }
     private DocumentDrag prepareDocumentDrag(String id) {
         if (masterKey==null || token==null || accountIdentity==null || busy || !java.util.Arrays.asList(documentIds).contains(id)) return null;
-        activeDocumentDrag=new DocumentDrag(id,accountIdentity);return activeDocumentDrag;
+        if (choosingFiles && !checkedFiles.contains(id)) return null;
+        activeDocumentDrag=new DocumentDrag(id, accountIdentity, choosingFiles
+            ? new java.util.ArrayList<>(checkedFiles) : java.util.Collections.singletonList(id));return activeDocumentDrag;
     }
     private boolean canDropDocument(Object payload,String folder) {
         if (!(payload instanceof DocumentDrag) || payload!=activeDocumentDrag || masterKey==null || token==null || busy) return false;
         DocumentDrag drag=(DocumentDrag)payload;
         return java.util.Objects.equals(drag.account,accountIdentity) && java.util.Arrays.asList(documentIds).contains(drag.id)
-            && folder!=null && (folder.isEmpty() || savedFolders.contains(folder) || documentFolders.containsValue(folder)) && !folder.equals(documentFolders.getOrDefault(drag.id,""));
+            && folder!=null && (folder.isEmpty() || savedFolders.contains(folder) || documentFolders.containsValue(folder)) && java.util.Arrays.asList(documentIds).containsAll(drag.ids)
+            && drag.ids.stream().anyMatch(id -> !folder.equals(documentFolders.getOrDefault(id,"")));
     }
     private boolean completeDocumentDrop(Object payload,String folder) {
         if (!canDropDocument(payload,folder)) return false;
-        String id=((DocumentDrag)payload).id;activeDocumentDrag=null;saveFolder(id,folder);return true;
+        DocumentDrag drag = (DocumentDrag)payload;
+        activeDocumentDrag=null;
+        saveFolders(drag.ids, folder);
+        return true;
     }
     private String details(String folder, String expiry) {
         String date = "Без срока";
@@ -720,66 +793,103 @@ public final class MainActivity extends FragmentActivity {
     private void refresh(String completionMessage) {
         if (token == null) { status.setText("Сначала войдите в аккаунт."); return; }
         VaultApi selectedApi = api; String selectedToken = token; byte[] key = masterKey == null ? null : masterKey.clone(); String identity = accountIdentity;
+        boolean preview = documentIds.length == 0;
         runTask("Обновляем документы…", () -> {
             try {
-                JSONArray list = selectedApi.list(selectedToken);
-                java.util.List<String> idList = new java.util.ArrayList<>(), nameList = new java.util.ArrayList<>();
-                java.util.Set<String> saved = new java.util.TreeSet<>(), serverIds = new java.util.HashSet<>();
-                java.util.Map<String, String> dates = new java.util.HashMap<>();
-                java.util.Map<String, String> texts = new java.util.HashMap<>();
-                java.util.Map<String, String> folders = new java.util.HashMap<>();
-                for (int i = 0; i < list.length(); i++) {
-                    String id = list.getJSONObject(i).getString("id"), name = id; serverIds.add(id); boolean folderRecord = false;
-                    if (key != null) {
-                        byte[] encrypted = selectedApi.metadata(selectedToken, id);
-                        if (encrypted != null) {
-                            byte[] plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id);
-                            try { JSONObject data = new JSONObject(new String(plain, StandardCharsets.UTF_8));
-                                String folder = data.optString("folder", "");
-                                folderRecord = "documentvault.folder.v1".equals(data.optString("recordType", ""));
-                                if (folderRecord) { if (!folder.isEmpty()) saved.add(folder); }
-                                else {
-                                    String title = data.optString("name", ""); if (!title.trim().isEmpty()) name = title;
-                                    String text = data.optString("text", ""); if (!text.isEmpty()) texts.put(id, text);
-                                    if (!folder.isEmpty()) folders.put(id, folder);
-                                    String date = data.optString("expiry", ""); if (!date.isEmpty()) { java.time.LocalDate.parse(date); dates.put(id, date); }
+                ListingBuilder result = new ListingBuilder();
+                if (key == null || identity == null) {
+                    for (String id : selectedApi.inventory(selectedToken).ids()) result.add(id, null, null);
+                } else {
+                    ru.documentvault.sync.MetadataSync cache = new ru.documentvault.sync.MetadataSync(getCacheDir().toPath().resolve("metadata"), identity);
+                    if (preview) {
+                        ListingBuilder saved = new ListingBuilder();
+                        if (cache.preview((id, bytes) -> saved.add(id, bytes, key))) {
+                            DocumentListing snapshot = saved.build(false);
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed() && selectedToken.equals(token) && masterKey != null) {
+                                    showListing(snapshot);
+                                    taskMessage("Сохранённый список. Проверяем изменения…");
                                 }
-                            } finally { Arrays.fill(plain, (byte) 0); }
+                            });
                         }
                     }
-                    if (!folderRecord) { idList.add(id); nameList.add(name); }
+                    cache.sync(selectedApi.inventory(selectedToken), (id, bytes) -> result.add(id, bytes, key));
                 }
-                String[] ids = idList.toArray(new String[0]), names = nameList.toArray(new String[0]);
                 boolean reminderError = false;
-                if (key != null && identity != null) try { new ReminderStore(getApplicationContext()).replaceAccount(identity, dates); } catch (Exception e) { reminderError = true; }
-                return new DocumentListing(ids, names, dates, texts, folders, saved, serverIds, reminderError);
+                if (key != null && identity != null) try { new ReminderStore(getApplicationContext()).replaceAccount(identity, result.dates); } catch (Exception e) { reminderError = true; }
+                return result.build(reminderError);
             } finally { if (key != null) Arrays.fill(key, (byte) 0); }
         }, listing -> {
-            knownServerIds.clear(); knownServerIds.addAll(listing.serverIds);
-            documentIds = listing.ids; documentNames = listing.names; documentExpiry.clear(); documentExpiry.putAll(listing.dates); documentText.clear(); documentText.putAll(listing.texts); documentFolders.clear(); documentFolders.putAll(listing.folders); savedFolders.clear(); savedFolders.addAll(listing.savedFolders); renderDocuments();
+            if (!selectedToken.equals(token) || (key != null && masterKey == null)) return;
+            showListing(listing);
             String resultMessage = completionMessage == null ? "Документы обновлены." : completionMessage;
             status.setText(listing.reminderError ? resultMessage + " Напоминания не обновлены." : resultMessage);
             if (!listing.reminderError && !listing.dates.isEmpty()) enableReminders();
         });
     }
+    private void showListing(DocumentListing listing) {
+        knownRevisions.clear(); knownRevisions.putAll(listing.revisions);
+        documentIds = listing.ids; documentNames = listing.names; documentExpiry.clear(); documentExpiry.putAll(listing.dates); documentText.clear(); documentText.putAll(listing.texts); documentFolders.clear(); documentFolders.putAll(listing.folders); savedFolders.clear(); savedFolders.addAll(listing.savedFolders); renderDocuments();
+    }
+
+    private static final class ListingBuilder {
+        java.util.List<String> idList = new java.util.ArrayList<>(), nameList = new java.util.ArrayList<>();
+        java.util.Set<String> saved = new java.util.TreeSet<>();
+        final java.util.Map<String, String> revisions = new java.util.HashMap<>();
+        java.util.Map<String, String> dates = new java.util.HashMap<>();
+        java.util.Map<String, String> texts = new java.util.HashMap<>();
+        java.util.Map<String, String> folders = new java.util.HashMap<>();
+        void add(String id, byte[] encrypted, byte[] key) throws Exception {
+            String name = id;
+            revisions.put(id, ru.documentvault.sync.MetadataSync.revision(encrypted));
+            boolean folderRecord = false;
+            if (encrypted != null) {
+                byte[] plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id);
+                try { JSONObject data = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+                    String folder = data.optString("folder", "");
+                    folderRecord = "documentvault.folder.v1".equals(data.optString("recordType", ""));
+                    if (folderRecord) { if (!folder.isEmpty()) saved.add(folder); }
+                    else {
+                        String title = data.optString("name", ""); if (!title.trim().isEmpty()) name = title;
+                        String text = data.optString("text", ""); if (!text.isEmpty()) texts.put(id, text);
+                        if (!folder.isEmpty()) folders.put(id, folder);
+                        String date = data.optString("expiry", ""); if (!date.isEmpty()) { java.time.LocalDate.parse(date); dates.put(id, date); }
+                    }
+                } finally { Arrays.fill(plain, (byte) 0); }
+            }
+            if (!folderRecord) { idList.add(id); nameList.add(name); }
+        }
+        DocumentListing build(boolean error) {
+            return new DocumentListing(idList.toArray(new String[0]), nameList.toArray(new String[0]),
+                dates, texts, folders, saved, revisions, error);
+        }
+    }
     private static final class DocumentListing {
-        final String[] ids, names; final java.util.Map<String, String> dates, texts, folders; final java.util.Set<String> savedFolders, serverIds; final boolean reminderError;
-        DocumentListing(String[] ids, String[] names, java.util.Map<String, String> dates, java.util.Map<String, String> texts, java.util.Map<String, String> folders, java.util.Set<String> savedFolders, java.util.Set<String> serverIds, boolean reminderError) { this.ids = ids; this.names = names; this.dates = dates; this.texts = texts; this.folders = folders; this.savedFolders = savedFolders; this.serverIds = serverIds; this.reminderError = reminderError; }
+        final String[] ids, names; final java.util.Map<String, String> dates, texts, folders; final java.util.Set<String> savedFolders; final java.util.Map<String, String> revisions; final boolean reminderError;
+        DocumentListing(String[] ids, String[] names, java.util.Map<String, String> dates, java.util.Map<String, String> texts, java.util.Map<String, String> folders, java.util.Set<String> savedFolders, java.util.Map<String, String> revisions, boolean reminderError) { this.ids = ids; this.names = names; this.dates = dates; this.texts = texts; this.folders = folders; this.savedFolders = savedFolders; this.revisions = revisions; this.reminderError = reminderError; }
     }
     private void checkForRemoteChanges() {
         if (token == null || masterKey == null || busy || syncChecking || activeDocumentDrag!=null) return;
         VaultApi selectedApi = api; String selectedToken = token;
-        java.util.Set<String> known = new java.util.HashSet<>(knownServerIds); syncChecking = true;
+        java.util.Map<String, String> known = new java.util.HashMap<>(knownRevisions); syncChecking = true;
         executor.execute(() -> {
             boolean changed = false;
             try {
-                JSONArray list = selectedApi.list(selectedToken); java.util.Set<String> remote = new java.util.HashSet<>();
-                for (int i = 0; i < list.length(); i++) remote.add(list.getJSONObject(i).getString("id"));
-                if (!remote.equals(known)) {
-                    changed = true;
-                    for (String id : remote) if (!known.contains(id) && selectedApi.metadata(selectedToken, id) == null) { changed = false; break; }
+                JSONArray list = selectedApi.list(selectedToken);
+                java.util.Set<String> remote = new java.util.HashSet<>();
+                boolean pending = false;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.getJSONObject(i);
+                    String id = item.getString("id");
+                    remote.add(id);
+                    if (item.has("revision")) {
+                        String revision = item.getString("revision");
+                        if (!revision.equals(known.get(id))) changed = true;
+                        if (!known.containsKey(id) && revision.isEmpty()) pending = true;
+                    } else if (!known.containsKey(id) && selectedApi.metadata(selectedToken, id) == null) pending = true;
                 }
-            } catch (Exception ignored) { }
+                changed = !pending && (changed || !remote.equals(known.keySet()));
+            } catch (Exception ignored) { changed = false; }
             final boolean needsRefresh = changed;
             runOnUiThread(() -> {
                 syncChecking = false;
@@ -789,36 +899,78 @@ public final class MainActivity extends FragmentActivity {
     }
     @Override protected void onResume() { super.onResume(); syncHandler.removeCallbacks(syncTick); syncHandler.post(syncTick); }
     @Override protected void onPause() { syncHandler.removeCallbacks(syncTick); super.onPause(); }
-    private void moveToFolder(String id) {
+    private void moveToFolder(String id) { chooseDestination(java.util.Collections.singletonList(id)); }
+    private void chooseDestination(java.util.List<String> ids) {
         if (masterKey == null || token == null) return;
         java.util.Set<String> existing = new java.util.TreeSet<>(savedFolders); existing.addAll(documentFolders.values()); existing.remove("");
         java.util.List<String> choices = new java.util.ArrayList<>(); choices.add("Без папки"); choices.addAll(existing); choices.add("+ Новая папка");
-        new AlertDialog.Builder(this).setTitle("Переместить документ").setItems(choices.toArray(new String[0]), (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle(ids.size() == 1 ? "Переместить документ" : "Переместить файлов: " + ids.size()).setItems(choices.toArray(new String[0]), (dialog, which) -> {
             if (which == choices.size() - 1) {
                 EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setHint("Название папки");
                 new AlertDialog.Builder(this).setTitle("Новая папка").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Переместить", (d, w) -> {
                     String value = input.getText().toString().trim();
                     if (value.isEmpty() || value.length() > 80 || value.contains("/") || value.contains("\\")) { status.setText("Название папки: от 1 до 80 символов, без слешей."); return; }
-                    saveFolder(id, value);
+                    saveFolders(ids, value);
                 }).show();
-            } else saveFolder(id, which == 0 ? "" : choices.get(which));
+            } else saveFolders(ids, which == 0 ? "" : choices.get(which));
         }).setNegativeButton("Отмена", null).show();
     }
     private void saveFolder(String id, String folder) {
-        if (masterKey == null || token == null) return;
-        byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token;
-        runTask("Сохраняем папку…", () -> {
-            byte[] plain = null, updated = null;
+        saveFolders(java.util.Collections.singletonList(id), folder);
+    }
+    private void saveFolders(java.util.List<String> ids, String folder) {
+        applyBatch(ids, folder);
+    }
+    private void confirmBatchDelete() {
+        java.util.List<String> ids = new java.util.ArrayList<>(checkedFiles);
+        if (ids.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("Удалить файлов: " + ids.size() + "?")
+            .setMessage("Выбранные файлы будут удалены со всех устройств. Восстановить их не получится.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить", (dialog, which) -> applyBatch(ids, null)).show();
+    }
+    private void applyBatch(java.util.List<String> ids, String folder) {
+        if (busy || masterKey == null || token == null || ids.isEmpty()
+                || !Arrays.asList(documentIds).containsAll(ids)) return;
+        byte[] key = masterKey.clone();
+        VaultApi selectedApi = api; String selectedToken = token;
+        runTask(folder == null ? "Удаляем документы…" : "Сохраняем папку…", () -> {
+            int completed = 0;
             try {
-                byte[] encrypted = selectedApi.metadata(selectedToken, id);
-                JSONObject data;
-                if (encrypted == null) data = new JSONObject();
-                else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
-                data.put("folder", folder); updated = data.toString().getBytes(StandardCharsets.UTF_8);
-                selectedApi.saveMetadata(selectedToken, id, VaultCrypto.encrypt(key, updated, "metadata:" + id));
-                return true;
-            } finally { Arrays.fill(key, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); if (updated != null) Arrays.fill(updated, (byte) 0); }
-        }, ignored -> { selectedFolder = folder; refresh("Документ перемещён."); });
+                for (String id : ids) {
+                    if (Thread.currentThread().isInterrupted()) break;
+                    if (folder == null) selectedApi.delete(selectedToken, id);
+                    else writeFolder(selectedApi, selectedToken, key, id, folder);
+                    completed++;
+                }
+            } catch (Exception e) {
+                if (completed == 0) throw e;
+            } finally { Arrays.fill(key, (byte) 0); }
+            return completed;
+        }, completed -> {
+            if (!selectedToken.equals(token) || masterKey == null) return;
+            checkedFiles.clear(); choosingFiles = false;
+            if (completed < ids.size()) refresh("Операция прервана. Выполнено: " + completed + " из " + ids.size() + ".");
+            else if (folder == null) refresh("Удалено файлов: " + completed + ".");
+            else {
+                selectedFolder = folder;
+                refresh(completed == 1 ? "Документ перемещён." : "Перемещено файлов: " + completed + ".");
+            }
+        });
+    }
+    private static void writeFolder(VaultApi api, String token, byte[] key, String id, String folder) throws Exception {
+        byte[] plain = null, updated = null;
+        try {
+            byte[] encrypted = api.metadata(token, id);
+            JSONObject data;
+            if (encrypted == null) data = new JSONObject();
+            else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
+            data.put("folder", folder); updated = data.toString().getBytes(StandardCharsets.UTF_8);
+            api.saveMetadata(token, id, VaultCrypto.encrypt(key, updated, "metadata:" + id));
+        } finally {
+            if (plain != null) Arrays.fill(plain, (byte) 0);
+            if (updated != null) Arrays.fill(updated, (byte) 0);
+        }
     }
     private void editExpiry(String id) {
         if (masterKey == null || token == null) { status.setText("Сначала разблокируйте хранилище."); return; }
