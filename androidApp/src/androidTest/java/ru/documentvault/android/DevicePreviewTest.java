@@ -19,6 +19,24 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public final class DevicePreviewTest {
+    @Test public void fitAlwaysShowsTheEntireImageEvenWithLegacyCanvasMetadata() throws Exception {
+        Instrumentation runner=InstrumentationRegistry.getInstrumentation();
+        runner.runOnMainSync(() -> {
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(1000,100,android.graphics.Bitmap.Config.ARGB_8888);
+            ZoomImageView view=new ZoomImageView(runner.getTargetContext());
+            try {
+                view.setImageBitmap(bitmap);view.layout(0,0,400,400);
+                org.json.JSONObject layout=new org.json.JSONObject().put("words",new org.json.JSONArray()).put("sourceWidth",100).put("sourceHeight",100).put("canvasWidth",1000).put("canvasHeight",100);
+                view.setOcrLayout(layout);
+                android.graphics.RectF original=new android.graphics.RectF(0,0,1000,100);view.getImageMatrix().mapRect(original);
+                assertEquals(400f,original.width(),1f);
+                assertEquals(0f,original.left,1f);
+                assertEquals(400f,original.right,1f);
+                view.setOcrLayout(null);view.setImageDrawable(null);
+            } catch(Exception error) { throw new AssertionError(error); }
+            finally { bitmap.recycle(); }
+        });
+    }
     @Test public void pdfPagesAndTemporaryFileAreHandled() throws Exception {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         Activity activity = runner.startActivitySync(new Intent(runner.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));

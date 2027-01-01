@@ -7,60 +7,79 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import ru.documentvault.ocr.OcrLines
+import ru.documentvault.ocr.OcrTypography
 
-/** Renders the encrypted OCR coordinates shared with Android onto an oriented image. */
+/** Post-render coordinates are used by selection and PDF export too. */
 object OcrImageOverlay {
-    fun render(source: BufferedImage, layout: JsonNode): BufferedImage {
+    data class Rendered(val image: BufferedImage, val layout: JsonNode)
+    private fun boxes(layout: JsonNode, width: Int, height: Int) = layout.path("words").take(3000).mapNotNull { word ->
+        if (!word.isArray || word.size() != 5 || !word[0].isTextual) return@mapNotNull null
+        val xy = DoubleArray(4) { word[it + 1].asDouble(Double.NaN) }
+        if (xy.any { !it.isFinite() || it < 0 || it > 1 } || xy[2] <= xy[0] || xy[3] <= xy[1]) return@mapNotNull null
+        OcrLines.Box(word[0].asText().take(200), xy[0] * width, xy[1] * height, xy[2] * width, xy[3] * height)
+    }
+    private fun plan(layout: JsonNode, width: Int, height: Int): OcrTypography.Layout {
+        val metrics = BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB).createGraphics()
+        metrics.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON)
+        metrics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        return try {
+            OcrTypography.arrange(boxes(layout, width, height), width, height) { text, size ->
+                val bounds = Font("SansSerif", Font.PLAIN, 1).deriveFont(size.toFloat()).createGlyphVector(metrics.fontRenderContext, text).visualBounds
+                OcrTypography.Bounds(bounds.x, bounds.y, bounds.width, bounds.height)
+            }
+        } finally { metrics.dispose() }
+    }
+    private fun selection(plan: OcrTypography.Layout): JsonNode {
+        val json = com.fasterxml.jackson.databind.ObjectMapper(); val words = json.createArrayNode(); val sizes = json.createArrayNode(); val baselines = json.createArrayNode(); val rises = json.createArrayNode()
+        for (line in plan.lines) {
+            words.add(json.createArrayNode().add(line.source.text).add(line.left / plan.width).add(line.top / plan.height).add(line.right / plan.width).add(line.bottom / plan.height))
+            sizes.add(line.fontSize); baselines.add(line.baseline / plan.height); rises.add(line.rise / plan.height)
+        }
+        return json.createObjectNode().put("version", 1).put("sourceWidth",plan.width).put("sourceHeight",plan.height).put("canvasWidth",plan.width).put("canvasHeight",plan.height).also { it.set<JsonNode>("words", words); it.set<JsonNode>("fontSizes", sizes); it.set<JsonNode>("baselines", baselines); it.set<JsonNode>("rises", rises) }
+    }
+    fun lineLayout(layout: JsonNode, width: Int, height: Int): JsonNode = selection(plan(layout, width, height))
+    fun render(source: BufferedImage, layout: JsonNode): BufferedImage = renderResult(source, layout).image
+    fun renderResult(source: BufferedImage, layout: JsonNode): Rendered {
         require(layout.path("version").asInt() == 1 && layout.path("words").isArray && layout.path("words").size() > 0) { "Нет координат текста. Распознайте изображение заново." }
         val corners = layout.path("corners")
-        val output = if (corners.isArray && corners.size() == 8) rectify(source, DoubleArray(8) { corners[it].asDouble(Double.NaN) }) else {
-            BufferedImage(source.width, source.height, BufferedImage.TYPE_INT_RGB).also { result -> result.createGraphics().also { it.drawImage(source, 0, 0, null); it.dispose() } }
-        }
+        val base = if (corners.isArray && corners.size() == 8) rectify(source, DoubleArray(8) { corners[it].asDouble(Double.NaN) }) else source
         try {
-            val graphics = output.createGraphics()
+            val plan = plan(layout, base.width, base.height)
+            val output = BufferedImage(plan.width, plan.height, BufferedImage.TYPE_INT_RGB)
             try {
-                graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-                data class TextBox(val value: String, val left: Int, val top: Int, val right: Int, val bottom: Int)
-                val boxes = layout.path("words").take(3000).mapNotNull { word ->
-                    if (!word.isArray || word.size() != 5 || !word[0].isTextual) return@mapNotNull null
-                    val xy = DoubleArray(4) { word[it + 1].asDouble(Double.NaN) }
-                    if (xy.any { !it.isFinite() || it < 0 || it > 1 } || xy[2] <= xy[0] || xy[3] <= xy[1]) return@mapNotNull null
-                    val left = (xy[0] * output.width).roundToInt().coerceIn(0, output.width - 1)
-                    val top = (xy[1] * output.height).roundToInt().coerceIn(0, output.height - 1)
-                    val right = (xy[2] * output.width).roundToInt().coerceIn(left + 1, output.width)
-                    val bottom = (xy[3] * output.height).roundToInt().coerceIn(top + 1, output.height)
-                    TextBox(word[0].asText().take(200), left, top, right, bottom)
-                }
-                val heights = boxes.filter { it.value.isNotBlank() }.map { it.bottom - it.top }.sorted()
-                val commonHeight = if (heights.isEmpty()) 1 else heights[heights.size / 2]
-                val referenceFont = Font("SansSerif", Font.PLAIN, 100)
-                val referenceHeight = referenceFont.createGlyphVector(graphics.fontRenderContext, "Н").visualBounds.height.coerceAtLeast(1.0)
-                val uniformFont = referenceFont.deriveFont((100.0 * commonHeight * 0.92 / referenceHeight).toFloat().coerceAtLeast(1f))
-                graphics.color = Color(224, 226, 225)
-                for (box in boxes) {
-                    if (box.value.isBlank()) continue
-                    val height = box.bottom - box.top; val padX = (height * 0.08).roundToInt().coerceIn(1, 3); val padY = (height * 0.15).roundToInt().coerceIn(1, 4)
-                    val centerY = (box.top + box.bottom) / 2; val coverHeight = maxOf(height, commonHeight)
-                    val left = (box.left - padX).coerceAtLeast(0); val top = (centerY - coverHeight / 2 - padY).coerceAtLeast(0)
-                    val bottom = (centerY + (coverHeight + 1) / 2 + padY).coerceAtMost(output.height)
-                    graphics.fillRect(left, top, (box.right + padX).coerceAtMost(output.width) - left, bottom - top)
-                }
-                for (box in boxes) {
-                    if (box.value.isEmpty()) continue
-                    val width = box.right - box.left; val height = box.bottom - box.top
-                    val glyph = uniformFont.createGlyphVector(graphics.fontRenderContext, box.value)
-                    val visual = glyph.visualBounds; if (visual.width <= 0.0 || visual.height <= 0.0) continue
-                    val horizontalScale = minOf(1.0, width / visual.width)
-                    val painter = graphics.create() as java.awt.Graphics2D
-                    try {
-                        painter.translate(box.left.toDouble(), box.top.toDouble()); painter.scale(horizontalScale, 1.0)
-                        painter.color = Color.BLACK
-                        painter.drawGlyphVector(glyph, (-visual.x).toFloat(), ((height - visual.height) / 2.0 - visual.y).toFloat())
-                    } finally { painter.dispose() }
-                }
-            } finally { graphics.dispose() }
-            return output
-        } catch (error: Throwable) { output.flush(); throw error }
+                val g = output.createGraphics()
+                try {
+                    g.drawImage(base, 0, 0, null)
+                    g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                    g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON)
+                    val context = g.fontRenderContext
+                    val background = Color(224, 226, 225)
+                    // Draw every mask before the text so close lines cannot erase neighbouring glyphs.
+                    for (mask in listOf(true, false)) for (line in plan.lines) {
+                        if (plan.keepOriginal(line)) continue
+                        val pen = g.create() as java.awt.Graphics2D
+                        try {
+                            val width = line.right - line.left
+                            pen.translate(line.left, line.top - line.rise / 2)
+                            pen.shear(0.0, line.rise / width)
+                            val height = line.bottom - line.top
+                            if (mask) {
+                                pen.color = background
+                                pen.fill(java.awt.geom.Rectangle2D.Double(-2.0, -3.0, width + 4, height + 6))
+                            } else {
+                                pen.clip(java.awt.geom.Rectangle2D.Double(0.0, 0.0, width, height))
+                                pen.color = Color.BLACK
+                                val font = Font("SansSerif", Font.PLAIN, 1).deriveFont(line.fontSize.toFloat())
+                                pen.drawGlyphVector(font.createGlyphVector(context, line.source.text),
+                                    (line.drawX - line.left).toFloat(), (line.baseline - line.top).toFloat())
+                            }
+                        } finally { pen.dispose() }
+                    }
+                } finally { g.dispose() }
+                return Rendered(output, selection(plan))
+            } catch (error: Throwable) { output.flush(); throw error }
+        } finally { if (base !== source) base.flush() }
     }
     private fun rectify(source: BufferedImage, p: DoubleArray): BufferedImage {
         require(p.all { it.isFinite() && it in 0.0..1.0 }) { "Повреждены границы документа." }

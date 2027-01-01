@@ -16,6 +16,38 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public final class DeviceDocumentScanTest {
+    @Test public void overlayJoinsNeighbourWordsIntoOneLineAndSelectionRegion() throws Exception {
+        Bitmap source = Bitmap.createBitmap(600, 200, Bitmap.Config.ARGB_8888); source.eraseColor(Color.WHITE);
+        JSONObject layout = new JSONObject("{\"version\":1,\"words\":[[\"HELLO\",0.05,0.2,0.22,0.4],[\"WORLD\",0.24,0.23,0.43,0.39],[\"NEXT\",0.05,0.6,0.22,0.8]]}");
+        Bitmap result = OcrOverlay.render(source, layout);
+        try {
+            assertEquals(Color.rgb(224,226,225), result.getPixel(138, 38));
+            assertEquals(Color.WHITE, result.getPixel(138, 100));
+            JSONArray lines = OcrOverlay.lineLayout(layout, 600, 200).getJSONArray("words");
+            assertEquals(2, lines.length()); assertEquals("HELLO WORLD", lines.getJSONArray(0).getString(0));
+            assertEquals(3, layout.getJSONArray("words").length());
+        } finally { result.recycle(); source.recycle(); }
+    }
+    @Test public void longEditsStayInsideTheirSourceRegion() throws Exception {
+        Bitmap source=Bitmap.createBitmap(200,140,Bitmap.Config.ARGB_8888); source.eraseColor(Color.WHITE);
+        JSONObject layout=new JSONObject("{\"version\":1,\"words\":[[\"ABCDEFGHIJKLMNO\",0.1,0.2,0.25,0.6]]}");
+        OcrOverlay.Rendered result=OcrOverlay.renderResult(source,layout);
+        try {
+            assertEquals(source.getWidth(),result.image.getWidth());
+            assertEquals(source.getHeight(),result.image.getHeight());
+            boolean ink=false;
+            for (int y=0;y<result.image.getHeight();y++) for (int x=0;x<result.image.getWidth();x++) {
+                if (Color.red(result.image.getPixel(x,y))<170) {
+                    assertTrue(x>=20 && x<50 && y>=28 && y<84);
+                    ink=true;
+                }
+            }
+            assertTrue(ink);
+            JSONArray line=result.layout.getJSONArray("words").getJSONArray(0);
+            assertEquals("ABCDEFGHIJKLMNO",line.getString(0));
+            assertEquals(.25,line.getDouble(3),.0001);
+        } finally { result.image.recycle();source.recycle(); }
+    }
     @Test public void distinguishesBlueInkFromBlackText() {
         Bitmap image = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888); image.eraseColor(Color.rgb(160, 160, 160));
         android.graphics.Canvas canvas = new android.graphics.Canvas(image); android.graphics.Paint paint = new android.graphics.Paint();

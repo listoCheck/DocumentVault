@@ -20,3 +20,11 @@ tasks.register<JavaExec>("ocrImages") {
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("ru.documentvault.experiments.OcrImageExperimentKt")
 }
+
+tasks.register<JavaExec>("ocrPhotos") {
+    group = "verification"
+    description = "Measure local OCR on synthetic multilingual JPEG pages."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("ru.documentvault.experiments.OcrPhotoExperimentKt")
+    maxHeapSize = "128m"
+}

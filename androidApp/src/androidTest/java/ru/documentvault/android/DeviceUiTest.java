@@ -2,7 +2,10 @@ package ru.documentvault.android;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
+import androidx.core.graphics.ColorUtils;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -12,6 +15,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
 import org.junit.Test;
+import org.junit.Before;
+import org.junit.After;
 import org.junit.runner.RunWith;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -25,6 +30,30 @@ import static org.junit.Assume.assumeTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class DeviceUiTest {
+    @Before public void clearSavedSessionBeforeTest() {
+        new SessionStore(InstrumentationRegistry.getInstrumentation().getTargetContext()).clear();
+    }
+    @After public void clearSavedSessionAfterTest() {
+        new SessionStore(InstrumentationRegistry.getInstrumentation().getTargetContext()).clear();
+    }
+    @Test public void textAndActionsRemainReadableInBothThemes() {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        for (int mode : new int[]{Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES}) {
+            Configuration config = new Configuration(app.getResources().getConfiguration());
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | mode;
+            Context theme = app.createConfigurationContext(config);
+            int surface = theme.getColor(R.color.vault_surface);
+            assertEquals(mode == Configuration.UI_MODE_NIGHT_YES, ColorUtils.calculateLuminance(surface) < .5);
+            for (int[] pair : new int[][]{
+                    {R.color.vault_ink, R.color.vault_canvas}, {R.color.vault_muted, R.color.vault_field},
+                    {R.color.vault_accent, R.color.vault_selected}, {R.color.vault_on_accent, R.color.vault_accent},
+                    {R.color.vault_danger, R.color.vault_danger_bg}}) {
+                double contrast = ColorUtils.calculateContrast(theme.getColor(pair[0]), theme.getColor(pair[1]));
+                assertTrue(theme.getResources().getResourceEntryName(pair[0]) + " contrast " + contrast, contrast >= 4.5);
+            }
+        }
+    }
+
     @Test public void registersNewAccountAndRecoversKey() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("network")));
@@ -32,6 +61,7 @@ public final class DeviceUiTest {
         Intent intent = new Intent(instrumentation.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         Activity activity = instrumentation.startActivitySync(intent);
         try {
+            instrumentation.runOnMainSync(() -> activity.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             waitFor(instrumentation, activity, "Создать аккаунт");
             instrumentation.runOnMainSync(() -> findByText(activity.getWindow().getDecorView(), "Создать аккаунт").performClick());
             waitFor(instrumentation, activity, "Зарегистрироваться");
@@ -67,6 +97,7 @@ public final class DeviceUiTest {
         Intent intent = new Intent(instrumentation.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         Activity activity = instrumentation.startActivitySync(intent);
         try {
+            instrumentation.runOnMainSync(() -> activity.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             waitFor(instrumentation, activity, "Войти");
             instrumentation.runOnMainSync(() -> {
                 ((EditText)findByHint(activity.getWindow().getDecorView(), "https://example.com")).setText(root);
@@ -88,7 +119,15 @@ public final class DeviceUiTest {
                 assertNotNull(findByText(activity.getWindow().getDecorView(), "Пример документа.pdf"));
                 search.setText("отсутствует");
                 assertNotNull(findByText(activity.getWindow().getDecorView(), "Ничего не найдено. Попробуйте другой запрос."));
-                search.setText("");
+                MainActivity main = (MainActivity) activity;
+                main.getOnBackPressedDispatcher().onBackPressed();
+                assertEquals("", search.getText().toString());
+                View content = activity.getWindow().getDecorView();
+                assertNull(findByText(content, "Настроить биометрию"));
+                content.findViewWithTag("account-menu").performClick();
+                assertNotNull(findByText(content, "Настроить биометрию"));
+                main.getOnBackPressedDispatcher().onBackPressed();
+                assertNull(findByText(content, "Настроить биометрию"));
                 findByText(activity.getWindow().getDecorView(), "Заблокировать").performClick();
                 assertNull(findByText(activity.getWindow().getDecorView(), "Пример документа.pdf"));
             });

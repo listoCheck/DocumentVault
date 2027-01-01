@@ -54,8 +54,28 @@ public final class MainActivity extends FragmentActivity {
     private EditText serverField, usernameField, passwordField, recoveryField;
     private EditText registerServer, registerUsername, registerPassword, registerRecovery, registerConfirm;
     private EditText searchField;
-    private TextView status, heroTitle, heroSubtitle, documentCount;
-    private LinearLayout progressPanel;
+    private TextView status, heroTitle, heroSubtitle, documentCount, sectionTitle;
+    private LinearLayout progressPanel, hero, accountTools, accountPanel;
+    private final androidx.activity.OnBackPressedCallback navigateBack = new androidx.activity.OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() {
+            if (accountPanel.isShown()) setAccountOpen(false);
+            else if (creatingAccount && !busy) showLogin();
+            else if (searchField.length() > 0) searchField.setText("");
+        }
+    };
+    private void setAccountOpen(boolean open) {
+        accountPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        updateBackAction();
+    }
+    private void updateBackAction() {
+        navigateBack.setEnabled(creatingAccount || accountPanel.getVisibility() == View.VISIBLE ||
+                (masterKey != null && searchField.length() > 0));
+    }
+    private ScrollView screenScroll;
+    private ImageView cover;
+    private TextView clearSearch;
+    private static final java.time.format.DateTimeFormatter DISPLAY_DATE =
+            java.time.format.DateTimeFormatter.ofPattern("dd.MM.uuuu");
     private TextView progressText;
     private LinearLayout loginPanel, registerPanel, unlockPanel, vaultPanel, documentList, folderBar;
     private VaultApi api;
@@ -69,6 +89,11 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> documentFolders = new java.util.HashMap<>();
     private final java.util.Set<String> savedFolders = new java.util.TreeSet<>();
     private String selectedFolder = null;
+    private static final class DocumentDrag {
+        final String id, account;
+        DocumentDrag(String id, String account) { this.id=id;this.account=account; }
+    }
+    private DocumentDrag activeDocumentDrag;
     private String activeOcrId;
     private AlertDialog previewDialog;
     private File pendingCapture;
@@ -99,30 +124,86 @@ public final class MainActivity extends FragmentActivity {
         File[] stalePreviews = new File(getCacheDir(), "preview").listFiles();
         if (stalePreviews != null) for (File file : stalePreviews) if (file.isFile() && file.getName().startsWith("preview-")) file.delete();
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
-        getWindow().setStatusBarColor(Color.rgb(242, 240, 250));
-        getWindow().setNavigationBarColor(Color.rgb(242, 240, 250));
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        LinearLayout layout = column(); layout.setPadding(dp(22), dp(24), dp(22), dp(36)); layout.setBackgroundColor(Color.rgb(242, 240, 250));
-        LinearLayout brand = new LinearLayout(this); brand.setGravity(Gravity.CENTER_VERTICAL);
-        TextView mark = label("DV", 15, Color.WHITE, true); mark.setGravity(Gravity.CENTER); mark.setBackground(round(Color.rgb(25, 24, 34), 14)); mark.setTextColor(Color.rgb(190, 245, 58));
+        boolean light = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                != android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        androidx.core.view.WindowInsetsControllerCompat bars =
+                androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        bars.setAppearanceLightStatusBars(light);
+        bars.setAppearanceLightNavigationBars(light);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        LinearLayout layout = column();
+        int gutter = Math.max(dp(18), (getResources().getDisplayMetrics().widthPixels - dp(640)) / 2);
+        layout.setPadding(gutter, dp(12), gutter, dp(32));
+        LinearLayout brand = new LinearLayout(this);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setBaselineAligned(false);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_launcher);
         brand.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        LinearLayout brandText = column(); brandText.setPadding(dp(12), 0, 0, 0);
-        brandText.addView(label("DocumentVault", 17, ink(), true));
-        brandText.addView(label("PRIVATE SPACE / ЛИЧНОЕ ХРАНИЛИЩЕ", 10, muted(), true));
-        brand.addView(brandText); layout.addView(brand);
-        space(layout, 34);
-        heroTitle = label("Документы\nпод защитой", 32, ink(), true); heroTitle.setLineSpacing(dp(2), 1f); layout.addView(heroTitle);
-        space(layout, 8);
-        heroSubtitle = label("Войдите, чтобы открыть своё хранилище.", 15, muted(), false); layout.addView(heroSubtitle);
-        space(layout, 14); status = label("Укажите адрес сервера и войдите в аккаунт.", 13, muted(), false);
-        status.setPadding(dp(14), dp(12), dp(14), dp(12)); status.setBackground(round(Color.rgb(225, 218, 250), 14)); layout.addView(status);
-        space(layout, 20);
-
+        TextView brandText = label("DocumentVault", 19, ink(), true);
+        brandText.setMaxLines(1);
+        brandText.setAutoSizeTextTypeUniformWithConfiguration(12, 19, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        brandText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        brandText.setPadding(dp(9), 0, 0, 0);
+        brand.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1));
+        accountTools = new LinearLayout(this);
+        accountTools.setBaselineAligned(false);
+        accountTools.setGravity(Gravity.CENTER_VERTICAL);
+        Button lockNow = button(accountTools, "Заблокировать", false, this::lock);
+        lockNow.setTextSize(12);
+        lockNow.setPadding(dp(8), 0, dp(8), 0);
+        lockNow.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        Button account = button(accountTools, "⋮", false, () -> setAccountOpen(!accountPanel.isShown()));
+        account.setTag("account-menu");
+        account.setContentDescription("Настройки аккаунта");
+        account.setTextSize(22);
+        account.setPadding(0, 0, 0, 0);
+        account.setBackground(pressable(Color.TRANSPARENT, 12));
+        account.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        brand.addView(accountTools);
+        layout.addView(brand);
+        accountPanel = card();
+        accountPanel.addView(label("Аккаунт", 18, ink(), true));
+        space(accountPanel, 12);
+        button(accountPanel, "Настроить биометрию", false, () -> { setAccountOpen(false); enableBiometrics(); });
+        space(accountPanel, 8);
+        button(accountPanel, "Выйти из аккаунта", false, this::logout);
+        layout.addView(accountPanel);
+        ((LinearLayout.LayoutParams)accountPanel.getLayoutParams()).topMargin = dp(12);
+        space(layout, 14);
+        hero = new LinearLayout(this);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout intro = column();
+        heroTitle = label("", 24, Color.WHITE, true);
+        heroSubtitle = label("", 14, 0xffc4e5d9, false);
+        intro.addView(heroTitle); space(intro, 6); intro.addView(heroSubtitle);
+        hero.addView(intro, new LinearLayout.LayoutParams(0, -2, 1));
+        cover = new ImageView(this);
+        cover.setImageResource(R.drawable.vault_art);
+        hero.addView(cover, new LinearLayout.LayoutParams(dp(106), dp(88)));
+        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
+        hero.setBackground(round(0xff144b3f, 18));
+        layout.addView(hero);
+        ((LinearLayout.LayoutParams)hero.getLayoutParams()).bottomMargin = dp(14);
+        status = new TextView(this) {
+            @Override protected void onTextChanged(CharSequence text, int start, int before, int count) {
+                super.onTextChanged(text, start, before, count);
+                setVisibility(text.length() == 0 ? GONE : VISIBLE);
+            }
+        };
+        status.setTextColor(muted());
+        status.setTextSize(13);
+        status.setText("");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setPadding(dp(2), 0, dp(2), 0);
+        layout.addView(status);
+        ((LinearLayout.LayoutParams)status.getLayoutParams()).bottomMargin = dp(10);
         loginPanel = card();
-        loginPanel.addView(label("Вход в аккаунт", 19, ink(), true));
-        space(loginPanel, 5); loginPanel.addView(label("Используйте данные существующего аккаунта.", 13, muted(), false));
-        space(loginPanel, 20);
-        loginPanel.addView(label("Адрес сервера · можно изменить", 12, ink(), true)); serverField = field(loginPanel, "https://example.com", false);
+        loginPanel.addView(label("Вход в аккаунт", 21, ink(), true));
+        space(loginPanel, 16);
+        loginPanel.addView(label("Адрес сервера", 12, ink(), true)); serverField = field(loginPanel, "https://example.com", false);
         serverField.setText(getPreferences(MODE_PRIVATE).getString("server_address", DEFAULT_SERVER));
         loginPanel.addView(label("Логин", 12, ink(), true)); usernameField = field(loginPanel, "Ваш логин", false);
         loginPanel.addView(label("Пароль", 12, ink(), true)); passwordField = field(loginPanel, "Пароль входа", true);
@@ -134,7 +215,7 @@ public final class MainActivity extends FragmentActivity {
         registerPanel = card(); registerPanel.addView(label("Новый аккаунт", 19, ink(), true));
         space(registerPanel, 5); registerPanel.addView(label("Пароль восстановления защищает ключ к документам. Сохраните его отдельно.", 13, muted(), false));
         space(registerPanel, 18);
-        registerPanel.addView(label("Адрес сервера · можно изменить", 12, ink(), true)); registerServer = field(registerPanel, "https://example.com", false);
+        registerPanel.addView(label("Адрес сервера", 12, ink(), true)); registerServer = field(registerPanel, "https://example.com", false);
         registerPanel.addView(label("Логин", 12, ink(), true)); registerUsername = field(registerPanel, "От 3 до 40 латинских символов", false);
         registerPanel.addView(label("Пароль входа", 12, ink(), true)); registerPassword = field(registerPanel, "Не менее 12 символов", true);
         registerPanel.addView(label("Пароль восстановления", 12, ink(), true)); registerRecovery = field(registerPanel, "Отдельный пароль", true);
@@ -158,64 +239,122 @@ public final class MainActivity extends FragmentActivity {
         button(left, "+  Добавить файл", true, this::chooseFile); button(right, "Камера", false, this::capturePhoto);
         LinearLayout.LayoutParams leftParams = new LinearLayout.LayoutParams(0, -2, 1); leftParams.setMargins(0, 0, dp(8), 0);
         actions.addView(left, leftParams); actions.addView(right, new LinearLayout.LayoutParams(0, -2, 1)); vaultPanel.addView(actions);
-        space(vaultPanel, 20); searchField = field(vaultPanel, "Поиск по документам", false);
+        space(vaultPanel, 10);
+        android.widget.FrameLayout searchBox = new android.widget.FrameLayout(this);
+        LinearLayout searchContent = column();
+        searchField = field(searchContent, "Поиск по документам", false);
+        searchField.setPadding(dp(14), 0, dp(54), 0);
+        searchContent.removeView(searchField);
+        searchBox.addView(searchField, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        clearSearch = label("×", 25, color(R.color.vault_accent), false);
+        clearSearch.setGravity(Gravity.CENTER);
+        clearSearch.setContentDescription("Очистить поиск");
+        clearSearch.setVisibility(View.GONE);
+        clearSearch.setOnClickListener(v -> searchField.setText(""));
+        searchBox.addView(clearSearch, new android.widget.FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL));
+        vaultPanel.addView(searchBox); space(vaultPanel, 6);
         searchField.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { renderDocuments(); }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                clearSearch.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+                renderDocuments();
+            }
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
         vaultPanel.addView(label("Поиск по названию и тексту во всех папках", 12, muted(), false));
-        space(vaultPanel, 14);
-        TextView folderLabel = label("Папки", 17, ink(), true); vaultPanel.addView(folderLabel);
+        space(vaultPanel, 4);
+        LinearLayout folderHeader = new LinearLayout(this);
+        folderHeader.setGravity(Gravity.CENTER_VERTICAL);
+        folderHeader.addView(label("Папки", 17, ink(), true), new LinearLayout.LayoutParams(0, -2, 1));
+        Button refresh = button(folderHeader, "Обновить", false, this::refresh);
+        refresh.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        refresh.setTextColor(color(R.color.vault_accent)); refresh.setBackground(pressable(Color.TRANSPARENT, 10));
+        vaultPanel.addView(folderHeader);
         space(vaultPanel, 8); HorizontalScrollView folders = new HorizontalScrollView(this); folders.setHorizontalScrollBarEnabled(false);
         folderBar = new LinearLayout(this); folderBar.setOrientation(LinearLayout.HORIZONTAL); folders.addView(folderBar); vaultPanel.addView(folders);
         space(vaultPanel, 16);
-        space(vaultPanel, 2);
         LinearLayout section = new LinearLayout(this); section.setGravity(Gravity.CENTER_VERTICAL);
-        TextView sectionTitle = label("Мои документы", 20, ink(), true); section.addView(sectionTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        documentCount = label("0", 12, Color.rgb(45, 38, 69), true); documentCount.setGravity(Gravity.CENTER); documentCount.setBackground(round(Color.rgb(190, 245, 58), 20));
-        section.addView(documentCount, new LinearLayout.LayoutParams(dp(34), dp(30))); vaultPanel.addView(section);
+        sectionTitle = label("Мои документы", 20, ink(), true);
+        sectionTitle.setMaxLines(2); sectionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        section.addView(sectionTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        documentCount = label("0", 13, color(R.color.vault_accent), true);
+        documentCount.setGravity(Gravity.CENTER);
+        documentCount.setBackground(round(color(R.color.vault_selected), 12));
+        documentCount.setMinWidth(dp(34)); documentCount.setPadding(dp(9), dp(5), dp(9), dp(5));
+        section.addView(documentCount); vaultPanel.addView(section);
         space(vaultPanel, 12); documentList = column(); vaultPanel.addView(documentList);
-        space(vaultPanel, 14); button(vaultPanel, "Обновить список", false, this::refresh);
-        space(vaultPanel, 8); button(vaultPanel, "Настроить биометрию", false, this::enableBiometrics);
-        space(vaultPanel, 8); button(vaultPanel, "Заблокировать", false, this::lock);
         layout.addView(vaultPanel);
 
-        space(layout, 18); TextView foot = label("Данные шифруются на устройстве", 12, muted(), false); foot.setGravity(Gravity.CENTER); layout.addView(foot);
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.addView(layout);
-        android.widget.FrameLayout frame = new android.widget.FrameLayout(this); frame.addView(scroll);
-        progressPanel = new LinearLayout(this); progressPanel.setGravity(Gravity.CENTER_VERTICAL); progressPanel.setPadding(dp(16), dp(12), dp(16), dp(12)); progressPanel.setBackground(round(Color.rgb(25, 24, 34), 16));
-        android.widget.ProgressBar spinner = new android.widget.ProgressBar(this); spinner.setIndeterminate(true); progressPanel.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        screenScroll = new ScrollView(this); screenScroll.setFillViewport(true); screenScroll.addView(layout);
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this); frame.addView(screenScroll);
+        frame.setBackgroundColor(color(R.color.vault_canvas));
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(frame, (v, insets) -> {
+            androidx.core.graphics.Insets edges = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                    | androidx.core.view.WindowInsetsCompat.Type.displayCutout() | androidx.core.view.WindowInsetsCompat.Type.ime());
+            v.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+            return insets;
+        });
+        progressPanel = new LinearLayout(this); progressPanel.setGravity(Gravity.CENTER_VERTICAL); progressPanel.setPadding(dp(16), dp(12), dp(16), dp(12)); progressPanel.setBackground(round(0xff10392f, 16));
+        android.widget.ProgressBar spinner = new android.widget.ProgressBar(this); spinner.setIndeterminate(true); spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xff91e3bf)); progressPanel.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));
         progressText = label("", 14, Color.WHITE, true); progressText.setPadding(dp(12), 0, 0, 0); progressPanel.addView(progressText);
         android.widget.FrameLayout.LayoutParams progressParams = new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM); progressParams.setMargins(dp(16), 0, dp(16), dp(20)); frame.addView(progressPanel, progressParams); progressPanel.setVisibility(View.GONE); setContentView(frame);
-        renderDocuments(); updateScreen(); restoreSession();
+        getOnBackPressedDispatcher().addCallback(this, navigateBack);
+        renderDocuments(); updateScreen();
+        if (getSharedPreferences("session", MODE_PRIVATE).contains("data")) restoreSession();
     }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private int ink() { return Color.rgb(25, 24, 34); }
-    private int muted() { return Color.rgb(100, 96, 117); }
+    private int color(int id) { return ContextCompat.getColor(this, id); }
+    private int ink() { return color(R.color.vault_ink); }
+    private int muted() { return color(R.color.vault_muted); }
+    private android.graphics.drawable.Drawable pressable(int background, int radius) {
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x4078bda1),
+                round(background, radius), round(Color.WHITE, radius));
+    }
+    private GradientDrawable surface(int radius) {
+        GradientDrawable bg = round(color(R.color.vault_surface), radius);
+        bg.setStroke(dp(1), color(R.color.vault_line)); return bg;
+    }
     private GradientDrawable round(int color, int radius) { GradientDrawable drawable = new GradientDrawable(); drawable.setColor(color); drawable.setCornerRadius(dp(radius)); return drawable; }
     private LinearLayout column() { LinearLayout view = new LinearLayout(this); view.setOrientation(LinearLayout.VERTICAL); return view; }
-    private LinearLayout card() { LinearLayout view = column(); view.setPadding(dp(20), dp(22), dp(20), dp(22)); view.setBackground(round(Color.WHITE, 22)); return view; }
+    private LinearLayout card() { LinearLayout view = column(); view.setPadding(dp(20), dp(22), dp(20), dp(22)); view.setBackground(surface(18)); return view; }
     private TextView label(String text, int size, int color, boolean bold) { TextView view = new TextView(this); view.setText(text); view.setTextSize(size); view.setTextColor(color); if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return view; }
     private void space(LinearLayout parent, int height) { parent.addView(new View(this), new LinearLayout.LayoutParams(1, dp(height))); }
     private EditText field(LinearLayout layout, String hint, boolean secret) {
-        EditText input = new EditText(this); input.setHint(hint); input.setSingleLine(true); input.setTextSize(15); input.setTextColor(ink()); input.setHintTextColor(Color.rgb(144, 138, 158));
-        input.setPadding(dp(14), 0, dp(14), 0); input.setBackground(round(Color.rgb(242, 240, 250), 12));
+        EditText input = new EditText(this);
+        input.setHint(hint); input.setSingleLine(true); styleDialogField(input);
         if (secret) input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(50)); params.setMargins(0, dp(7), 0, dp(16)); layout.addView(input, params); return input;
+        else input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, dp(6), 0, dp(14)); layout.addView(input, params); return input;
     }
     private Button button(LinearLayout layout, String text, boolean primary, Runnable action) {
-        Button button = new Button(this); button.setText(text); button.setTextSize(14); button.setAllCaps(false); button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(primary ? Color.rgb(25, 24, 34) : Color.rgb(45, 38, 69)); button.setBackground(round(primary ? Color.rgb(190, 245, 58) : Color.rgb(228, 221, 249), 14));
-        button.setElevation(0); button.setOnClickListener(v -> { if (!busy) action.run(); }); layout.addView(button, new LinearLayout.LayoutParams(-1, dp(52))); return button;
+        Button button = new Button(this);
+        button.setText(text); styleCompactButton(button);
+        if (primary) {
+            button.setTextColor(color(R.color.vault_on_accent));
+            button.setBackground(pressable(color(R.color.vault_accent), 12));
+        }
+        button.setOnClickListener(v -> { if (!busy) action.run(); });
+        layout.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        return button;
     }
     private void styleDialogField(EditText input) {
-        input.setTextSize(15); input.setTextColor(ink()); input.setHintTextColor(Color.rgb(120, 115, 137));
-        input.setPadding(dp(14), dp(10), dp(14), dp(10)); input.setBackground(round(Color.rgb(242, 240, 250), 12));
+        input.setTextSize(15); input.setTextColor(ink()); input.setHintTextColor(muted());
+        input.setMinHeight(dp(50)); input.setPadding(dp(14), dp(10), dp(14), dp(10));
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable active = round(color(R.color.vault_field), 12);
+        active.setStroke(dp(2), color(R.color.vault_accent));
+        GradientDrawable normal = round(color(R.color.vault_field), 12);
+        normal.setStroke(dp(1), color(R.color.vault_line));
+        states.addState(new int[]{android.R.attr.state_focused}, active);
+        states.addState(new int[0], normal);
+        input.setBackground(states);
     }
     private void styleCompactButton(Button button) {
         button.setAllCaps(false); button.setTextSize(14); button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(Color.rgb(45, 38, 69)); button.setBackground(round(Color.rgb(228, 221, 249), 12)); button.setElevation(0);
+        button.setPadding(dp(10), dp(9), dp(10), dp(9)); button.setMinHeight(dp(48));
+        button.setMinimumWidth(0); button.setMinWidth(0); button.setElevation(0); button.setStateListAnimator(null);
+        button.setTextColor(color(R.color.vault_accent)); button.setBackground(pressable(color(R.color.vault_selected), 12));
     }
     private void updateScreen() {
         boolean loggedIn = token != null, unlocked = masterKey != null;
@@ -224,17 +363,22 @@ public final class MainActivity extends FragmentActivity {
         unlockPanel.setVisibility(loggedIn && !unlocked ? View.VISIBLE : View.GONE);
         vaultPanel.setVisibility(unlocked ? View.VISIBLE : View.GONE);
         biometricUnlock.setVisibility(loggedIn && accountIdentity != null && biometricStore.hasKey(accountIdentity) ? View.VISIBLE : View.GONE);
-        heroTitle.setText(unlocked ? "Документы" : loggedIn ? "Вход выполнен" : creatingAccount ? "Создайте\nхранилище" : "Документы\nпод защитой");
-        heroSubtitle.setText(unlocked ? "Всё важное под рукой." : loggedIn ? "Остался один шаг до ваших документов." : creatingAccount ? "Доступ к документам только у вас." : "Войдите, чтобы открыть своё хранилище.");
+        accountTools.setVisibility(unlocked ? View.VISIBLE : View.GONE);
+        setAccountOpen(false);
+        hero.setVisibility(unlocked || creatingAccount ? View.GONE : View.VISIBLE);
+        cover.setVisibility(getResources().getConfiguration().screenWidthDp < 350 ? View.GONE : View.VISIBLE);
+        heroTitle.setText(loggedIn ? "Разблокировка" : "Личное хранилище");
+        heroSubtitle.setText(loggedIn ? "Вход в аккаунт выполнен." : "Файлы шифруются на устройстве.");
+        screenScroll.post(() -> screenScroll.scrollTo(0, 0));
     }
     private void showRegistration() {
         registerServer.setText(serverField.getText()); registerUsername.setText(usernameField.getText()); creatingAccount = true; updateScreen();
-        status.setText("Создайте два разных пароля и сохраните пароль восстановления.");
+        status.setText("");
     }
     private void showLogin() {
         serverField.setText(registerServer.getText()); usernameField.setText(registerUsername.getText());
         registerPassword.setText(""); registerRecovery.setText(""); registerConfirm.setText(""); creatingAccount = false; updateScreen();
-        status.setText("Укажите адрес сервера и войдите в аккаунт.");
+        status.setText("");
     }
     private void register() {
         String address = registerServer.getText().toString().trim();
@@ -243,10 +387,17 @@ public final class MainActivity extends FragmentActivity {
         char[] recovery = registerRecovery.getText().toString().toCharArray();
         char[] confirmation = registerConfirm.getText().toString().toCharArray();
         try {
-            if (!name.matches("[a-zA-Z0-9_.-]{3,40}")) { status.setText("Логин: 3–40 латинских букв, цифр или символов _ . -"); Arrays.fill(recovery, '\0'); return; }
-            if (password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72) { status.setText("Пароль входа: от 12 символов до 72 байт UTF-8."); Arrays.fill(recovery, '\0'); return; }
+            if (!name.matches("[a-zA-Z0-9_.-]{3,40}")) { registerUsername.setError("От 3 до 40 латинских букв, цифр или символов _ . -"); registerUsername.requestFocus(); Arrays.fill(recovery, '\0'); return; }
+            if (password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72) { registerPassword.setError("От 12 символов до 72 байт UTF-8"); registerPassword.requestFocus(); Arrays.fill(recovery, '\0'); return; }
             if (recovery.length < 12 || !Arrays.equals(recovery, confirmation) || Arrays.equals(recovery, password.toCharArray())) {
-                status.setText("Пароль восстановления должен содержать не менее 12 символов, отличаться от пароля входа и совпадать с повтором."); Arrays.fill(recovery, '\0'); return;
+                if (recovery.length < 12 || Arrays.equals(recovery, password.toCharArray())) {
+                    registerRecovery.setError("Минимум 12 символов. Придумайте пароль, отличный от пароля входа.");
+                    registerRecovery.requestFocus();
+                } else {
+                    registerConfirm.setError("Пароли восстановления не совпадают");
+                    registerConfirm.requestFocus();
+                }
+                Arrays.fill(recovery, '\0'); return;
             }
         } finally { Arrays.fill(confirmation, '\0'); }
         registerPassword.setText(""); registerRecovery.setText(""); registerConfirm.setText("");
@@ -262,11 +413,17 @@ public final class MainActivity extends FragmentActivity {
         renderFolders();
         documentList.removeAllViews();
         String query = searchField.getText().toString().trim();
-        int matches = 0;
+        updateBackAction();
+        sectionTitle.setText(!query.isEmpty() ? "Результаты поиска" : selectedFolder == null ? "Мои документы" :
+                selectedFolder.isEmpty() ? "Без папки" : selectedFolder);
+        java.util.List<Integer> visible = new java.util.ArrayList<>();
         for (int i = 0; i < documentIds.length; i++) {
-            String name = i < documentNames.length ? documentNames[i] : documentIds[i];
-            if ((!query.isEmpty() || selectedFolder == null || selectedFolder.equals(documentFolders.getOrDefault(documentIds[i], ""))) && (query.isEmpty() || OcrSearch.matches(name + " " + documentText.getOrDefault(documentIds[i], ""), query))) matches++;
+            String id = documentIds[i];
+            String name = i < documentNames.length ? documentNames[i] : id;
+            if (query.isEmpty() ? selectedFolder == null || selectedFolder.equals(documentFolders.getOrDefault(id, ""))
+                    : OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) visible.add(i);
         }
+        int matches = visible.size();
         documentCount.setText(String.valueOf(matches));
         if (matches == 0 && !query.isEmpty()) {
             LinearLayout empty = card(); TextView hint = label("Ничего не найдено. Попробуйте другой запрос.", 14, muted(), false); hint.setGravity(Gravity.CENTER); empty.addView(hint); documentList.addView(empty); return;
@@ -276,61 +433,174 @@ public final class MainActivity extends FragmentActivity {
             space(empty, 6); TextView hint = label("Добавьте файл или сделайте снимок документа.", 13, muted(), false); hint.setGravity(Gravity.CENTER); empty.addView(hint); documentList.addView(empty); return;
         }
         if (matches == 0) { LinearLayout empty = card(); empty.addView(label("В этой папке пока нет документов.", 14, muted(), false)); documentList.addView(empty); return; }
-        for (int i = 0; i < documentIds.length; i++) {
-            final String id = documentIds[i]; String name = i < documentNames.length ? documentNames[i] : id;
-            if (query.isEmpty() && selectedFolder != null && !selectedFolder.equals(documentFolders.getOrDefault(id, ""))) continue;
-            if (!query.isEmpty() && !OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) continue;
-            LinearLayout row = new LinearLayout(this); row.setPadding(dp(14), dp(14), dp(14), dp(14)); row.setGravity(Gravity.CENTER_VERTICAL); row.setBackground(round(Color.WHITE, 16));
+        for (int i : visible) {
+            final String id = documentIds[i];
+            String name = i < documentNames.length ? documentNames[i] : id;
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(dp(14), dp(12), dp(4), dp(12)); row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(pressable(color(R.color.vault_surface), 15));
             String type = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? "PDF" : "IMG";
             if (id.equals(activeOcrId)) { android.widget.ProgressBar progress = new android.widget.ProgressBar(this); progress.setIndeterminate(true); progress.setContentDescription("Распознавание документа"); row.addView(progress, new LinearLayout.LayoutParams(dp(46), dp(46))); }
-            else { TextView icon = label(type, 11, Color.rgb(52, 41, 78), true); icon.setGravity(Gravity.CENTER); icon.setBackground(round(Color.rgb(228, 221, 249), 12)); row.addView(icon, new LinearLayout.LayoutParams(dp(46), dp(46))); }
-            LinearLayout detail = column(); detail.setPadding(dp(12), 0, dp(8), 0); TextView title = label(name, 15, ink(), true); title.setMaxLines(1); title.setEllipsize(android.text.TextUtils.TruncateAt.END); detail.addView(title);
+            else {
+                boolean pdf = type.equals("PDF");
+                TextView icon = label(type, 12, color(pdf ? R.color.vault_danger : R.color.vault_accent), true);
+                icon.setGravity(Gravity.CENTER);
+                icon.setBackground(round(color(pdf ? R.color.vault_danger_bg : R.color.vault_selected), 11));
+                row.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(46)));
+            }
+            LinearLayout detail = column(); detail.setPadding(dp(12), 0, dp(2), 0);
+            TextView title = label(name, 15, ink(), true);
+            title.setMaxLines(2); title.setEllipsize(android.text.TextUtils.TruncateAt.END); detail.addView(title);
             String expiry = documentExpiry.get(id);
             String folder = documentFolders.getOrDefault(id, "");
-            detail.addView(label((folder.isEmpty() ? "Без папки" : folder) + " · " + (expiry == null ? "Срок не указан" : "До " + expiry), 12, muted(), false)); row.addView(detail, new LinearLayout.LayoutParams(0, -2, 1)); row.addView(label("›", 24, muted(), false));
-            row.setOnClickListener(v -> { if (!busy) showDocumentActions(id, name); });
+            space(detail, 3);
+            TextView meta = label(details(folder, expiry), 12, muted(), false);
+            if (expiry != null) {
+                try {
+                    if (!java.time.LocalDate.parse(expiry).isAfter(java.time.LocalDate.now().plusDays(30)))
+                        meta.setTextColor(color(R.color.vault_warning));
+                } catch (java.time.DateTimeException ignored) { /* old metadata */ }
+            }
+            detail.addView(meta);
+            row.addView(detail, new LinearLayout.LayoutParams(0, -2, 1));
+            Button more = new Button(this); styleCompactButton(more); more.setText("•••");
+            more.setTextColor(muted()); more.setBackground(pressable(Color.TRANSPARENT, 14));
+            more.setContentDescription("Действия с файлом " + name);
+            more.setOnClickListener(v -> { if (!busy) showDocumentActions(id, name); });
+            row.addView(more, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            row.setOnClickListener(v -> { if (!busy) preview(id); });
+            row.setOnLongClickListener(v -> {
+                DocumentDrag drag=prepareDocumentDrag(id); if (drag==null) return false;
+                boolean started=v.startDragAndDrop(android.content.ClipData.newPlainText("DocumentVault",id),new android.view.View.DragShadowBuilder(v),drag,0);
+                if (!started) activeDocumentDrag=null;
+                else status.setText("Перетащите документ на папку в верхней строке.");
+                return started;
+            });
+            // The source receives ENDED even if there is no eligible destination or the drag is cancelled outside a folder.
+            row.setOnDragListener((source,event) -> {
+                Object payload=event.getLocalState();
+                if (!(payload instanceof DocumentDrag) || !id.equals(((DocumentDrag)payload).id)) return false;
+                if (event.getAction()==android.view.DragEvent.ACTION_DRAG_ENDED) { if (activeDocumentDrag==payload) activeDocumentDrag=null;return true; }
+                if (event.getAction()==android.view.DragEvent.ACTION_DROP) return false;
+                return payload==activeDocumentDrag;
+            });
             documentList.addView(row); space(documentList, 8);
         }
     }
     private void renderFolders() {
         folderBar.removeAllViews();
         java.util.Set<String> names = new java.util.TreeSet<>(savedFolders); names.addAll(documentFolders.values()); names.remove("");
-        if (selectedFolder != null && !selectedFolder.isEmpty()) addFolderChip("..", "");
+
         addFolderChip("Все", null); addFolderChip("Без папки", "");
         for (String name : names) addFolderChip(name, name);
     }
     private void addFolderChip(String title, String folder) {
-        TextView chip = label(title, 13, java.util.Objects.equals(selectedFolder, folder) ? Color.rgb(25, 24, 34) : Color.rgb(45, 38, 69), true);
+        boolean selected = java.util.Objects.equals(selectedFolder, folder) && searchField.getText().toString().trim().isEmpty();
+        TextView chip = label(title, 13, selected ? color(R.color.vault_on_accent) : ink(), true);
+        chip.setSelected(selected);
+        chip.setMinHeight(dp(48)); chip.setGravity(Gravity.CENTER);
+        chip.setMaxWidth(dp(220)); chip.setSingleLine(true); chip.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if (folder != null && !folder.isEmpty()) { android.graphics.drawable.Drawable icon = ContextCompat.getDrawable(this, ru.documentvault.android.R.drawable.ic_folder); if (icon != null) { icon = icon.mutate(); icon.setBounds(0, 0, dp(20), dp(16)); chip.setCompoundDrawables(icon, null, null, null); chip.setCompoundDrawablePadding(dp(7)); } }
-        chip.setPadding(dp(16), dp(10), dp(16), dp(10)); chip.setBackground(round(java.util.Objects.equals(selectedFolder, folder) ? Color.rgb(190, 245, 58) : Color.rgb(228, 221, 249), 16));
+        chip.setPadding(dp(16), dp(10), dp(16), dp(10));
+        chip.setBackground(pressable(color(selected ? R.color.vault_accent : R.color.vault_surface), 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2); params.setMargins(0, 0, dp(8), 0); folderBar.addView(chip, params);
-        chip.setOnClickListener(v -> { selectedFolder = folder; renderDocuments(); });
+        chip.setOnClickListener(v -> {
+            selectedFolder = folder;
+            if (searchField.length() > 0) searchField.setText(""); else renderDocuments();
+        });
+        if (folder!=null) chip.setOnDragListener((target,event) -> {
+            Object payload=event.getLocalState();
+            switch(event.getAction()) {
+                case android.view.DragEvent.ACTION_DRAG_STARTED: return canDropDocument(payload,folder);
+                case android.view.DragEvent.ACTION_DRAG_ENTERED:
+                    if (canDropDocument(payload,folder)) { target.setAlpha(.65f);target.setScaleX(1.04f);target.setScaleY(1.04f); } return true;
+                case android.view.DragEvent.ACTION_DRAG_EXITED:
+                    target.setAlpha(1);target.setScaleX(1);target.setScaleY(1);return true;
+                case android.view.DragEvent.ACTION_DROP:
+                    target.setAlpha(1);target.setScaleX(1);target.setScaleY(1);return completeDocumentDrop(payload,folder);
+                case android.view.DragEvent.ACTION_DRAG_ENDED:
+                    activeDocumentDrag=null;target.setAlpha(1);target.setScaleX(1);target.setScaleY(1);return true;
+                default: return true;
+            }
+        });
+    }
+    private DocumentDrag prepareDocumentDrag(String id) {
+        if (masterKey==null || token==null || accountIdentity==null || busy || !java.util.Arrays.asList(documentIds).contains(id)) return null;
+        activeDocumentDrag=new DocumentDrag(id,accountIdentity);return activeDocumentDrag;
+    }
+    private boolean canDropDocument(Object payload,String folder) {
+        if (!(payload instanceof DocumentDrag) || payload!=activeDocumentDrag || masterKey==null || token==null || busy) return false;
+        DocumentDrag drag=(DocumentDrag)payload;
+        return java.util.Objects.equals(drag.account,accountIdentity) && java.util.Arrays.asList(documentIds).contains(drag.id)
+            && folder!=null && (folder.isEmpty() || savedFolders.contains(folder) || documentFolders.containsValue(folder)) && !folder.equals(documentFolders.getOrDefault(drag.id,""));
+    }
+    private boolean completeDocumentDrop(Object payload,String folder) {
+        if (!canDropDocument(payload,folder)) return false;
+        String id=((DocumentDrag)payload).id;activeDocumentDrag=null;saveFolder(id,folder);return true;
+    }
+    private String details(String folder, String expiry) {
+        String date = "Без срока";
+        if (expiry != null && !expiry.isEmpty()) {
+            try { date = "До " + java.time.LocalDate.parse(expiry).format(DISPLAY_DATE); }
+            catch (java.time.DateTimeException ignored) { date = expiry; }
+        }
+        return (folder.isEmpty() ? "Без папки" : folder) + " · " + date;
+    }
+    private ScrollView scrollable(View body) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body); return scroll;
+    }
+    private LinearLayout dialogBody() {
+        LinearLayout content = column();
+        content.setPadding(dp(22), dp(10), dp(22), dp(12));
+        return content;
+    }
+    private LinearLayout inputBody(EditText field) {
+        LinearLayout body = dialogBody(); body.addView(field); return body;
+    }
+    private void section(LinearLayout body, String name) {
+        space(body, 14);
+        body.addView(label(name, 12, color(R.color.vault_accent), true));
+        space(body, 4);
+    }
+    private void menuAction(LinearLayout body, AlertDialog dialog, String name, Runnable onClick) {
+        Button item = button(body, name, false, () -> { dialog.dismiss(); onClick.run(); });
+        item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        item.setTextColor(ink()); item.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+        item.setTextSize(15); item.setBackground(pressable(Color.TRANSPARENT, 10));
     }
     private AlertDialog showDocumentActions(String id, String name) {
-        LinearLayout content = column(); content.setPadding(dp(20), dp(12), dp(20), dp(16));
-        TextView title = label(name, 19, ink(), true); content.addView(title); space(content, 6);
-        String folder = documentFolders.getOrDefault(id, ""); String expiry = documentExpiry.get(id);
-        content.addView(label((folder.isEmpty() ? "Без папки" : folder) + " · " + (expiry == null ? "Срок не указан" : "До " + expiry), 13, muted(), false)); space(content, 16);
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(content).create();
-        content.addView(label("ПРОСМОТР", 11, muted(), true)); space(content, 8);
-        button(content, "Открыть документ", true, () -> { dialog.dismiss(); preview(id); }); space(content, 8);
-        button(content, "Просмотр с текстом OCR", false, () -> { dialog.dismiss(); previewWithOcr(id); }); space(content, 8);
-        space(content, 8); content.addView(label("УПРАВЛЕНИЕ", 11, muted(), true)); space(content, 8);
-        button(content, "Переименовать", false, () -> { dialog.dismiss(); renameDocument(id, name); }); space(content, 8);
-        button(content, "Переместить в папку", false, () -> { dialog.dismiss(); moveToFolder(id); }); space(content, 8);
-        button(content, "Редактировать текст OCR", false, () -> { dialog.dismiss(); editRecognizedText(id, name); }); space(content, 8);
-        button(content, "Распознать текст заново", false, () -> { dialog.dismiss(); reanalyze(id, true); }); space(content, 8);
-        button(content, "Распознать без обрезки", false, () -> { dialog.dismiss(); reanalyze(id, false); }); space(content, 8);
-        button(content, "Изменить срок", false, () -> { dialog.dismiss(); editExpiry(id); }); space(content, 8);
-        button(content, "Сохранить на устройство", false, () -> { dialog.dismiss(); download(id); }); space(content, 16);
+        LinearLayout content = dialogBody();
+        TextView title = label(name, 19, ink(), true);
+        title.setMaxLines(3); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        space(content, 8); content.addView(title); space(content, 5);
+        content.addView(label(details(documentFolders.getOrDefault(id, ""), documentExpiry.get(id)), 13, muted(), false));
+        space(content, 14);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(scrollable(content)).setNegativeButton("Закрыть", null).create();
+        button(content, "Открыть документ", true, () -> { dialog.dismiss(); preview(id); });
+        section(content, "Организация");
+        menuAction(content, dialog, "Переименовать", () -> renameDocument(id, name));
+        menuAction(content, dialog, "Переместить в папку", () -> moveToFolder(id));
+        menuAction(content, dialog, "Изменить срок", () -> editExpiry(id));
+        section(content, "Распознавание текста");
+        boolean pdf = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+        if (!pdf) menuAction(content, dialog, "Просмотр с текстом OCR", () -> previewWithOcr(id));
+        menuAction(content, dialog, "Редактировать текст OCR", () -> editRecognizedText(id, name));
+        menuAction(content, dialog, "Распознать текст заново", () -> reanalyze(id, true));
+        if (!pdf) menuAction(content, dialog, "Распознать без обрезки", () -> reanalyze(id, false));
+        section(content, "Копия документа");
+        menuAction(content, dialog, "Сохранить на устройство", () -> download(id));
+        menuAction(content, dialog, "Экспорт PDF / PNG / JPG", () -> exportDocument(id));
+        space(content, 10);
         Button delete = button(content, "Удалить документ", false, () -> { dialog.dismiss(); confirmDelete(id, name); });
-        delete.setTextColor(Color.rgb(161, 48, 48)); delete.setBackground(round(Color.rgb(252, 235, 233), 14));
-        ScrollView scroll = new ScrollView(this); scroll.addView(content); dialog.setView(scroll); dialog.show(); return dialog;
+        delete.setTextColor(color(R.color.vault_danger)); delete.setBackground(pressable(color(R.color.vault_danger_bg), 12));
+        dialog.show(); return dialog;
     }
     private void confirmDelete(String id, String name) {
-        new AlertDialog.Builder(this).setTitle("Удалить документ?")
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("Удалить документ?")
             .setMessage("«" + name + "» будет удалён с сервера и станет недоступен на всех устройствах. Восстановить его не получится.")
             .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (dialog, which) -> deleteDocument(id)).show();
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(R.color.vault_danger));
     }
     private void deleteDocument(String id) {
         if (masterKey == null || token == null) return;
@@ -343,7 +613,7 @@ public final class MainActivity extends FragmentActivity {
     }
     private void renameDocument(String id, String oldName) {
         EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setText(oldName); input.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Переименовать документ").setView(input).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Переименовать документ").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = input.getText().toString().trim();
             if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\") || name.getBytes(StandardCharsets.UTF_8).length > 240) { input.setError("Введите название до 240 байт без слешей."); return; }
@@ -388,7 +658,13 @@ public final class MainActivity extends FragmentActivity {
     }
     private void taskMessage(String message) { runOnUiThread(() -> { if (!isFinishing() && !isDestroyed() && busy) { progressText.setText(message); status.setText(message); } }); }
     private void login() {
-        if (token != null) { status.setText("Сначала закройте приложение для смены аккаунта."); return; }
+        if (token != null) { status.setText("Сначала выйдите из аккаунта."); return; }
+        if (usernameField.getText().toString().trim().isEmpty()) {
+            usernameField.setError("Введите логин"); usernameField.requestFocus(); return;
+        }
+        if (passwordField.length() == 0) {
+            passwordField.setError("Введите пароль входа"); passwordField.requestFocus(); return;
+        }
         String address = serverField.getText().toString().trim();
         String username = usernameField.getText().toString().trim();
         String password = passwordField.getText().toString(); passwordField.setText("");
@@ -397,7 +673,7 @@ public final class MainActivity extends FragmentActivity {
             String newToken = selectedApi.login(username, password);
             boolean saved; try { sessionStore.save(new SessionStore.Session(address, username, newToken)); saved = true; } catch (Exception e) { sessionStore.clear(); saved = false; }
             return new LoginResult(selectedApi, newToken, address + "\u0000" + username.toLowerCase(java.util.Locale.ROOT), saved);
-        }, result -> { rememberServer(address); api = result.api; token = result.token; accountIdentity = result.identity; updateScreen(); status.setText(result.saved ? "Вход сохранён. Разблокируйте хранилище." : "Вход выполнен, но сохранить сессию не удалось."); });
+        }, result -> { rememberServer(address); api = result.api; token = result.token; accountIdentity = result.identity; updateScreen(); status.setText(result.saved ? "" : "Вход выполнен, но сохранить сессию не удалось."); });
     }
     private void rememberServer(String address) {
         if (address.regionMatches(true, 0, "https://", 0, 8)) getPreferences(MODE_PRIVATE).edit().putString("server_address", address).apply();
@@ -416,13 +692,14 @@ public final class MainActivity extends FragmentActivity {
             catch (VaultApi.HttpFailure e) { if (e.status == 401 || e.status == 403) { sessionStore.clear(); return null; } throw e; }
             return new LoginResult(selectedApi, saved.token, saved.address + "\u0000" + saved.username.toLowerCase(java.util.Locale.ROOT), true);
         }, result -> {
-            if (result == null) { status.setText("Войдите в аккаунт."); return; }
+            if (result == null) { status.setText(""); return; }
             api = result.api; token = result.token; accountIdentity = result.identity; updateScreen();
-            status.setText("Вход восстановлен. Разблокируйте хранилище.");
+            status.setText("");
         });
     }
     private void unlock() {
         if (token == null) { status.setText("Сначала войдите в аккаунт."); return; }
+        if (recoveryField.length() == 0) { recoveryField.setError("Введите пароль восстановления"); recoveryField.requestFocus(); return; }
         char[] password = recoveryField.getText().toString().toCharArray(); recoveryField.setText("");
         VaultApi selectedApi = api; String selectedToken = token;
         runTask("Разблокировка…", () -> selectedApi.unlock(selectedToken, password), key -> {
@@ -490,7 +767,7 @@ public final class MainActivity extends FragmentActivity {
         DocumentListing(String[] ids, String[] names, java.util.Map<String, String> dates, java.util.Map<String, String> texts, java.util.Map<String, String> folders, java.util.Set<String> savedFolders, java.util.Set<String> serverIds, boolean reminderError) { this.ids = ids; this.names = names; this.dates = dates; this.texts = texts; this.folders = folders; this.savedFolders = savedFolders; this.serverIds = serverIds; this.reminderError = reminderError; }
     }
     private void checkForRemoteChanges() {
-        if (token == null || masterKey == null || busy || syncChecking) return;
+        if (token == null || masterKey == null || busy || syncChecking || activeDocumentDrag!=null) return;
         VaultApi selectedApi = api; String selectedToken = token;
         java.util.Set<String> known = new java.util.HashSet<>(knownServerIds); syncChecking = true;
         executor.execute(() -> {
@@ -506,7 +783,7 @@ public final class MainActivity extends FragmentActivity {
             final boolean needsRefresh = changed;
             runOnUiThread(() -> {
                 syncChecking = false;
-                if (needsRefresh && !isFinishing() && !isDestroyed() && selectedToken.equals(token) && masterKey != null && !busy) refresh();
+                if (needsRefresh && !isFinishing() && !isDestroyed() && selectedToken.equals(token) && masterKey != null && !busy && activeDocumentDrag==null) refresh();
             });
         });
     }
@@ -519,7 +796,7 @@ public final class MainActivity extends FragmentActivity {
         new AlertDialog.Builder(this).setTitle("Переместить документ").setItems(choices.toArray(new String[0]), (dialog, which) -> {
             if (which == choices.size() - 1) {
                 EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setHint("Название папки");
-                new AlertDialog.Builder(this).setTitle("Новая папка").setView(input).setNegativeButton("Отмена", null).setPositiveButton("Переместить", (d, w) -> {
+                new AlertDialog.Builder(this).setTitle("Новая папка").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Переместить", (d, w) -> {
                     String value = input.getText().toString().trim();
                     if (value.isEmpty() || value.length() > 80 || value.contains("/") || value.contains("\\")) { status.setText("Название папки: от 1 до 80 символов, без слешей."); return; }
                     saveFolder(id, value);
@@ -546,10 +823,16 @@ public final class MainActivity extends FragmentActivity {
     private void editExpiry(String id) {
         if (masterKey == null || token == null) { status.setText("Сначала разблокируйте хранилище."); return; }
         EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setHint("ГГГГ-ММ-ДД"); input.setText(documentExpiry.getOrDefault(id, ""));
-        new AlertDialog.Builder(this).setTitle("Срок действия").setMessage("Введите дату в формате ГГГГ-ММ-ДД или очистите поле.")
-            .setView(input).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", (dialog, which) -> {
+        LinearLayout body = inputBody(input);
+        space(body, 8);
+        button(body, "Выбрать в календаре", false, () -> pickDate(input));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Срок действия")
+                .setMessage("Укажите дату или очистите поле, чтобы убрать срок.")
+                .setView(scrollable(body)).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String expiry = input.getText().toString().trim();
-                if (!expiry.isEmpty()) try { java.time.LocalDate.parse(expiry); } catch (java.time.DateTimeException e) { status.setText("Неверная дата. Срок не изменён."); return; }
+                if (!expiry.isEmpty()) try { java.time.LocalDate.parse(expiry); } catch (java.time.DateTimeException e) { input.setError("Укажите дату в формате ГГГГ-ММ-ДД"); return; }
+                dialog.dismiss();
                 if (masterKey == null || token == null) { status.setText("Хранилище заблокировано."); return; }
                 byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token, identity = accountIdentity;
                 runTask("Сохраняем срок…", () -> {
@@ -566,7 +849,16 @@ public final class MainActivity extends FragmentActivity {
                         return "Срок сохранён.";
                     } finally { Arrays.fill(key, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); if (updated != null) Arrays.fill(updated, (byte) 0); }
                 }, message -> { if (!expiry.isEmpty() && !message.contains("не настроено")) enableReminders(); refresh(message); });
-            }).show();
+            }));
+        dialog.show();
+    }
+    private void pickDate(EditText input) {
+        java.time.LocalDate initial;
+        try { initial = java.time.LocalDate.parse(input.getText().toString()); }
+        catch (java.time.DateTimeException ignored) { initial = java.time.LocalDate.now(); }
+        new android.app.DatePickerDialog(this, (picker, year, month, day) ->
+                input.setText(java.time.LocalDate.of(year, month + 1, day).toString()),
+                initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth()).show();
     }
     private void enableReminders() {
         ReminderScheduler.schedule(getApplicationContext());
@@ -757,10 +1049,10 @@ public final class MainActivity extends FragmentActivity {
         saveOcr(result, expiry);
     }
     private AlertDialog confirmOcr(UploadResult result) {
-        LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(24, 12, 24, 12);
-        TextView scanStatus = new TextView(this); scanStatus.setText(result.message); content.addView(scanStatus);
+        LinearLayout content = dialogBody();
+        content.addView(label(result.message, 14, muted(), false));
         java.util.List<java.time.LocalDate> dates = DateSuggestions.find(result.text);
-        TextView label = new TextView(this); label.setText("Выберите срок или укажите его вручную в формате ГГГГ-ММ-ДД. Если при правке изменится число слов, наложение потребуется создать заново."); content.addView(label);
+        section(content, "Срок действия");
         EditText expiry = new EditText(this); styleDialogField(expiry); expiry.setHint("ГГГГ-ММ-ДД"); expiry.setSingleLine(true); expiry.setText(documentExpiry.getOrDefault(result.id, "")); content.addView(expiry);
         if (!dates.isEmpty()) {
             HorizontalScrollView dateScroll = new HorizontalScrollView(this);
@@ -772,8 +1064,13 @@ public final class MainActivity extends FragmentActivity {
             dateScroll.addView(choices); content.addView(dateScroll);
             if (dates.size() > 12) { TextView more = new TextView(this); more.setText("Показаны первые 12 дат. Другую дату можно ввести вручную."); content.addView(more); }
         }
+        space(content, 8);
+        button(content, "Выбрать в календаре", false, () -> pickDate(expiry));
+        section(content, "Распознанный текст");
+        content.addView(label("Если изменить число слов, для наложения понадобится повторное распознавание.", 13, muted(), false));
+        space(content, 8);
         EditText text = new EditText(this); styleDialogField(text); text.setText(result.text); text.setGravity(Gravity.TOP | Gravity.START); text.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES); content.addView(text, new LinearLayout.LayoutParams(-1, dp(180)));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Проверьте результат OCR").setView(content)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Проверьте текст").setView(scrollable(content))
             .setNegativeButton("Не сохранять", (ignoredDialog, which) -> refresh("Текст OCR не сохранён."))
             .setPositiveButton("Сохранить", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -820,6 +1117,64 @@ public final class MainActivity extends FragmentActivity {
         });
     }
     private void preview(String id) { loadFile(id, this::showPreview); }
+    private void exportDocument(String id) {
+        LinearLayout panel = dialogBody();
+        panel.addView(label("Формат файла", 13, muted(), true));
+        android.widget.Spinner format = new android.widget.Spinner(this);
+        format.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"PDF", "PNG", "JPG"}));
+        android.widget.CheckBox ocr = new android.widget.CheckBox(this); ocr.setText("С распознанным текстом поверх документа"); ocr.setChecked(true);
+        TextView hint = label("Сохранятся все страницы.", 14, muted(), false);
+        EditText page = new EditText(this); styleDialogField(page); page.setSingleLine(true);
+        page.setInputType(InputType.TYPE_CLASS_NUMBER); page.setText("1"); page.setVisibility(View.GONE);
+        page.setContentDescription("Номер страницы");
+        format.setMinimumHeight(dp(48));
+        panel.addView(format); panel.addView(ocr); space(panel, 10); panel.addView(hint); space(panel, 6); panel.addView(page);
+        format.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long itemId) {
+                boolean pdf = DocumentExport.Format.values()[position] == DocumentExport.Format.PDF;
+                page.setVisibility(pdf ? View.GONE : View.VISIBLE);
+                hint.setText(pdf ? "Сохранятся все страницы." : "Номер страницы для экспорта");
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        AlertDialog export = new AlertDialog.Builder(this).setTitle("Экспорт документа").setView(scrollable(panel))
+                .setNegativeButton("Отмена", null).setPositiveButton("Экспорт", null).create();
+        export.setOnShowListener(ignored -> export.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            DocumentExport.Format chosen = DocumentExport.Format.values()[format.getSelectedItemPosition()];
+            boolean withOcr = ocr.isChecked();
+            final int index;
+            try {
+                index = chosen == DocumentExport.Format.PDF ? 1 : Integer.parseInt(page.getText().toString());
+                if (index < 1 || index > 20) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException error) { page.setError("Укажите страницу от 1 до 20"); return; }
+            export.dismiss();
+            if (masterKey == null || token == null) return;
+            loadFile(id, file -> {
+                if (masterKey == null || token == null) { Arrays.fill(file.content, (byte) 0); return; }
+                byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token;
+                runTask("Готовим экспорт " + chosen.name() + "…", () -> {
+                    try {
+                        JSONObject positions = null;
+                        if (withOcr) {
+                            byte[] encrypted = selectedApi.metadata(selectedToken, id);
+                            if (encrypted != null) {
+                                byte[] plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id);
+                                try { positions = new JSONObject(new String(plain, StandardCharsets.UTF_8)).optJSONObject("ocrLayout"); }
+                                finally { Arrays.fill(plain, (byte) 0); }
+                            }
+                        }
+                        return new FileData(DocumentExport.filename(file.name, chosen), DocumentExport.convert(this, file.name, file.content, chosen, withOcr, positions, index));
+                    } finally { Arrays.fill(key, (byte) 0); Arrays.fill(file.content, (byte) 0); }
+                }, result -> {
+                    if (masterKey == null) { Arrays.fill(result.content, (byte) 0); return; }
+                    if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); pendingDocument = result.content;
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType(chosen.mime); intent.putExtra(Intent.EXTRA_TITLE, result.name);
+                    startActivityForResult(intent, SAVE_DOCUMENT);
+                });
+            });
+        }));
+        export.show();
+    }
     private void previewWithOcr(String id) {
         if (masterKey == null || token == null) return;
         activeOcrId = id; renderDocuments();
@@ -835,9 +1190,9 @@ public final class MainActivity extends FragmentActivity {
                 if (encrypted == null) throw new IllegalArgumentException("Сначала распознайте документ заново.");
                 plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); JSONObject metadata = new JSONObject(new String(plain, StandardCharsets.UTF_8)); JSONObject layout = metadata.optJSONObject("ocrLayout");
                 if (layout == null || layout.optJSONArray("words") == null || layout.optJSONArray("words").length() == 0) throw new IllegalArgumentException("Нет координат текста. Распознайте документ заново и сохраните без правок.");
-                image = LocalOcr.decodeImage(file.content); overlay = OcrOverlay.render(image, layout);
+                image = LocalOcr.decodeImage(file.content); OcrOverlay.Rendered rendered = OcrOverlay.renderResult(image, layout); overlay = rendered.image;
                 ByteArrayOutputStream output = new ByteArrayOutputStream(); if (!overlay.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output)) throw new IllegalStateException("Не удалось подготовить просмотр.");
-                return new FileData("Распознанный текст.png", output.toByteArray(), metadata.optString("text", ""), layout.toString());
+                return new FileData("Распознанный текст.png", output.toByteArray(), metadata.optString("text", ""), rendered.layout.toString());
             } finally { Arrays.fill(key, (byte) 0); Arrays.fill(file.content, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); if (image != null) image.recycle(); if (overlay != null) overlay.recycle(); }
             }, preview -> { activeOcrId = null; renderDocuments(); showPreview(preview); });
         });
@@ -870,7 +1225,10 @@ public final class MainActivity extends FragmentActivity {
             android.graphics.BitmapFactory.decodeByteArray(file.content, 0, file.content.length, bounds);
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IllegalArgumentException("Формат не поддерживает просмотр. Сохраните файл на устройство.");
             android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
-            int sample = 1; while (((long) Math.max(bounds.outWidth, bounds.outHeight) + sample - 1) / sample > 2000) sample *= 2;
+            JSONObject previewLayout = file.ocrLayout == null ? null : new JSONObject(file.ocrLayout);
+            int referenceWidth = previewLayout == null ? bounds.outWidth : Math.max(1, Math.min(bounds.outWidth, previewLayout.optInt("sourceWidth", bounds.outWidth)));
+            int referenceHeight = previewLayout == null ? bounds.outHeight : Math.max(1, Math.min(bounds.outHeight, previewLayout.optInt("sourceHeight", bounds.outHeight)));
+            int sample = 1; while (((long) Math.max(referenceWidth, referenceHeight) + sample - 1) / sample > 2000) sample *= 2;
             options.inSampleSize = sample;
             android.graphics.Bitmap decoded = android.graphics.BitmapFactory.decodeByteArray(file.content, 0, file.content.length, options);
             if (decoded == null) throw new IllegalArgumentException("Не удалось открыть изображение.");
@@ -880,13 +1238,23 @@ public final class MainActivity extends FragmentActivity {
             try { image = LocalOcr.orientBitmap(decoded, orientation); } catch (Throwable e) { decoded.recycle(); throw e; }
             if (image != decoded) decoded.recycle();
             ZoomImageView view = new ZoomImageView(this); view.setImageBitmap(image);
-            if (file.ocrLayout != null) view.setOcrLayout(new JSONObject(file.ocrLayout));
-            LinearLayout content = column(); content.addView(view, new LinearLayout.LayoutParams(-1, dp(430))); addZoomControls(content, view);
+            if (previewLayout != null) view.setOcrLayout(previewLayout);
+            LinearLayout content = previewBody(view, false);
+            addZoomControls(content, view);
             if (file.ocrLayout != null) content.addView(label("Удерживайте слово и проведите по тексту, чтобы выделить.", 12, muted(), false));
             previewDialog = new AlertDialog.Builder(this).setTitle(file.name).setView(content).setPositiveButton("Закрыть", null).create();
             previewDialog.setOnDismissListener(d -> { view.setOcrLayout(null); view.setImageDrawable(null); image.recycle(); previewDialog = null; }); previewDialog.show();
         } catch (Exception e) { status.setText("Просмотр: " + e.getMessage()); }
         finally { Arrays.fill(file.content, (byte) 0); }
+    }
+    private LinearLayout previewBody(ZoomImageView image, boolean pdf) {
+        LinearLayout content = column();
+        content.setPadding(dp(12), dp(6), dp(12), dp(6));
+        int available = getResources().getConfiguration().screenHeightDp - (pdf ? 320 : 272);
+        image.setBackgroundColor(color(R.color.vault_field));
+        content.addView(image, new LinearLayout.LayoutParams(-1, dp(Math.max(128, Math.min(660, available)))));
+        space(content, 10);
+        return content;
     }
     private void addZoomControls(LinearLayout content, ZoomImageView image) {
         LinearLayout controls = new LinearLayout(this); controls.setGravity(Gravity.CENTER);
@@ -894,7 +1262,11 @@ public final class MainActivity extends FragmentActivity {
         Button reset = new Button(this); styleCompactButton(reset); reset.setText("По размеру экрана");
         Button in = new Button(this); styleCompactButton(in); in.setText("+"); in.setContentDescription("Увеличить документ");
         out.setOnClickListener(v -> image.zoomOut()); reset.setOnClickListener(v -> image.resetZoom()); in.setOnClickListener(v -> image.zoomIn());
-        controls.addView(out, new LinearLayout.LayoutParams(0, dp(48), 1)); controls.addView(reset, new LinearLayout.LayoutParams(0, dp(48), 3)); controls.addView(in, new LinearLayout.LayoutParams(0, dp(48), 1)); content.addView(controls);
+        controls.addView(out, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 3);
+        middle.setMargins(dp(6), 0, dp(6), 0);
+        controls.addView(reset, middle);
+        controls.addView(in, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(controls); space(content, 6);
     }
     private void showPdfPreview(FileData file) throws Exception {
         File directory = new File(getCacheDir(), "preview");
@@ -907,10 +1279,15 @@ public final class MainActivity extends FragmentActivity {
             renderer = new android.graphics.pdf.PdfRenderer(descriptor);
             if (renderer.getPageCount() < 1) throw new IllegalArgumentException("PDF не содержит страниц.");
             final android.os.ParcelFileDescriptor opened = descriptor; final android.graphics.pdf.PdfRenderer pdf = renderer;
-            LinearLayout content = column(); ZoomImageView image = new ZoomImageView(this);
-            content.addView(image, new LinearLayout.LayoutParams(-1, dp(430))); addZoomControls(content, image); TextView pageLabel = label("", 14, muted(), true); pageLabel.setGravity(Gravity.CENTER); content.addView(pageLabel);
+            ZoomImageView image = new ZoomImageView(this);
+            LinearLayout content = previewBody(image, true);
+            addZoomControls(content, image);
+            TextView pageLabel = label("", 14, muted(), true);
+            pageLabel.setGravity(Gravity.CENTER); content.addView(pageLabel); space(content, 6);
             LinearLayout controls = new LinearLayout(this); Button previous = new Button(this), next = new Button(this); styleCompactButton(previous); styleCompactButton(next); previous.setText("Назад"); next.setText("Далее");
-            controls.addView(previous, new LinearLayout.LayoutParams(0, -2, 1)); controls.addView(next, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(controls);
+            controls.addView(previous, new LinearLayout.LayoutParams(0, -2, 1));
+            controls.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
+            controls.addView(next, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(controls);
             int[] page = {0}; boolean[] closed = {false}; android.graphics.Bitmap[] shown = {null};
             Runnable render = () -> { try (android.graphics.pdf.PdfRenderer.Page current = pdf.openPage(page[0])) {
                 float scale = Math.min(2f, 1800f / Math.max(current.getWidth(), current.getHeight()));
@@ -955,6 +1332,6 @@ public final class MainActivity extends FragmentActivity {
             return out.toByteArray();
         }
     }
-    private void lock() { if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
-    @Override protected void onDestroy() { if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; token = null; executor.shutdownNow(); super.onDestroy(); }
+    private void lock() { activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
+    @Override protected void onDestroy() { activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; token = null; executor.shutdownNow(); super.onDestroy(); }
 }

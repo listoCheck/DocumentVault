@@ -16,16 +16,47 @@ import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
+import ru.documentvault.ocr.ChartHeading
+import ru.documentvault.ocr.ChartLabels
+import ru.documentvault.ocr.OcrWordFilter
+import ru.documentvault.ocr.PhotoAnalysis
+import ru.documentvault.ocr.PhotoTransform
+import ru.documentvault.ocr.PhotoWords
+import net.sourceforge.tess4j.ITessAPI
 
 object LocalOcr {
     data class Result(val text: String, val layout: com.fasterxml.jackson.databind.node.ObjectNode?)
     fun recognize(name: String, data: ByteArray): String = recognizeDetailed(name, data).text
-    private fun createTesseract(): Tesseract {
+    // Tess4J normally reloads both languages for each getWords call. Keep a single native
+    // handle for the page and clear only the raster between passes.
+    private class PageOcr : Tesseract() {
+        private var active = false
+        override fun init() {
+            if (!active) {
+                super.init()
+                active = true
+            }
+        }
+        override fun setPageSegMode(mode: Int) {
+            super.setPageSegMode(mode)
+            if (active) api.TessBaseAPISetPageSegMode(handle, mode)
+        }
+        override fun dispose() {
+            if (active) api.TessBaseAPIClear(handle)
+        }
+        fun knownWord(text: String) = active && api.TessBaseAPIIsValidWord(handle, text) > 0
+        fun release() {
+            if (active) super.dispose()
+            active = false
+        }
+    }
+
+    private fun createTesseract(): PageOcr {
         val tessdata = (System.getenv("VAULT_TESSDATA")?.let { Path.of(it) }
             ?: listOf(Path.of("tessdata"), Path.of("..", "tessdata")).firstOrNull { Files.exists(it.resolve("rus.traineddata")) })
             ?: error("Не найдены языковые модели tessdata. Укажите VAULT_TESSDATA.")
         require(Files.exists(tessdata.resolve("eng.traineddata")) && Files.exists(tessdata.resolve("rus.traineddata"))) { "Нужны модели rus.traineddata и eng.traineddata." }
-        return Tesseract().apply { setDatapath(tessdata.toAbsolutePath().normalize().toString()); setLanguage("rus+eng") }
+        return PageOcr().apply { setDatapath(tessdata.toAbsolutePath().normalize().toString()); setLanguage("rus+eng") }
     }
     fun recognizeDetailed(name: String, data: ByteArray): Result {
         if (name.endsWith(".pdf", ignoreCase = true)) {
@@ -33,7 +64,7 @@ object LocalOcr {
                 require(pdf.numberOfPages in 1..20) { "Поддерживаются PDF не более 20 страниц." }
                 val renderer = PDFRenderer(pdf)
                 val stripper = PDFTextStripper().apply { sortByPosition = true }
-                var tesseract: Tesseract? = null
+                var tesseract: PageOcr? = null
                 val text = (0 until pdf.numberOfPages).joinToString("\n") { page ->
                     stripper.startPage = page + 1; stripper.endPage = page + 1
                     val embedded = stripper.getText(pdf).trim()
@@ -43,7 +74,7 @@ object LocalOcr {
                     if (embedded.any(Char::isLetterOrDigit) && !hasExternalContent) embedded else {
                         val box = pdf.getPage(page).cropBox
                         val image = renderer.renderImage(page, pdfScale(box.width, box.height), ImageType.RGB)
-                        try { (tesseract ?: createTesseract().also { tesseract = it }).doOCR(image) } finally { image.flush() }
+                        try { recognizeRaster(image, tesseract ?: createTesseract().also { tesseract = it }).text } finally { image.flush() }
                     }
                 }
                 return Result(text, null)
@@ -54,112 +85,211 @@ object LocalOcr {
         var oriented: BufferedImage? = null
         return try {
             oriented = orientImage(image, readOrientation(data))
-            val json = com.fasterxml.jackson.databind.ObjectMapper(); val words = json.createArrayNode()
-            val detected = mutableListOf<DetectedWord>()
-            val enhanced = enhanceContrast(oriented)
-            val enlarged = enlargeForOcr(enhanced)
-            val normalized = normalizeLighting(oriented)
-            val enlargedNormalized = enlargeForOcr(normalized)
-            try { for (scan in listOf(oriented, enlarged, enlargedNormalized)) for (mode in listOf(3, 11)) {
-                tesseract.setPageSegMode(mode)
-                for (word in tesseract.getWords(scan, net.sourceforge.tess4j.ITessAPI.TessPageIteratorLevel.RIL_WORD)) {
-                    val value = word.text?.trim().orEmpty(); val raw = word.boundingBox ?: continue
-                    val box = java.awt.Rectangle(
-                        (raw.x.toDouble() * oriented.width / scan.width).toInt(), (raw.y.toDouble() * oriented.height / scan.height).toInt(),
-                        kotlin.math.ceil(raw.width.toDouble() * oriented.width / scan.width).toInt(), kotlin.math.ceil(raw.height.toDouble() * oriented.height / scan.height).toInt())
-                    if (value.isEmpty() || box.width <= 0 || box.height <= 0 || box.x < 0 || box.y < 0 || box.x + box.width > oriented.width || box.y + box.height > oriented.height) continue
-                    if (ColoredInk.mostlyBlue(oriented, box)) continue
-                    val candidate = DetectedWord(value, box, word.confidence)
-                    mergeCandidate(detected, candidate)
-                }
-            } } finally { if (enlarged !== enhanced) enlarged.flush(); enhanced.flush(); if (enlargedNormalized !== normalized) enlargedNormalized.flush(); normalized.flush() }
-            val lines = mutableListOf<MutableList<DetectedWord>>()
-            for (word in detected.sortedBy { it.box.centerY }) {
-                val line = lines.firstOrNull { group -> group.any { item -> kotlin.math.abs(item.box.centerY - word.box.centerY) <= maxOf(item.box.height, word.box.height) * 0.55 } }
-                if (line == null) lines.add(mutableListOf(word)) else line.add(word)
-            }
-            val text = lines.joinToString("\n") { line ->
-                line.sortBy { it.box.x }
-                line.mapNotNull { word ->
-                    val textWord = word.value.takeIf { word.confidence >= 15 || it.any(Char::isDigit) }.orEmpty()
-                    val box = word.box
-                    words.add(json.createArrayNode().add(textWord).add(box.x.toDouble() / oriented.width).add(box.y.toDouble() / oriented.height)
-                        .add((box.x + box.width).toDouble() / oriented.width).add((box.y + box.height).toDouble() / oriented.height))
-                    textWord.takeIf(String::isNotEmpty)
-                }.joinToString(" ")
-            }.trim()
-            val layout = json.createObjectNode().put("version", 1); layout.set<com.fasterxml.jackson.databind.JsonNode>("words", words)
-            Result(text, layout)
+            recognizeRaster(oriented, tesseract)
         } finally { if (oriented !== image) oriented?.flush(); image.flush() }
     }
 
-    private data class DetectedWord(val value: String, val box: java.awt.Rectangle, val confidence: Float)
-    private fun mergeCandidate(found: MutableList<DetectedWord>, candidate: DetectedWord) {
-        if (!candidate.value.any(Char::isLetterOrDigit) || (candidate.confidence < 15 && candidate.value.none(Char::isDigit))) return
-        val duplicate = found.indexOfFirst { overlaps(it.box, candidate.box) }
-        if (duplicate < 0) { if (found.size < 3000) found.add(candidate); return }
-        val old = found[duplicate]
-        val oldArea = old.box.width.toDouble() * old.box.height; val newArea = candidate.box.width.toDouble() * candidate.box.height
-        val areaRatio = minOf(oldArea, newArea) / maxOf(oldArea, newArea)
-        if (areaRatio < 0.45) {
-            // A high-confidence speck must not replace a complete word.
-            if (newArea > oldArea && candidate.confidence >= 20 && candidate.value.length > old.value.length) found[duplicate] = candidate
-        } else if (candidate.confidence > old.confidence + 5) found[duplicate] = candidate
+    private fun BufferedImage.rows() = PhotoAnalysis.ReadRow { y, pixels ->
+        getRGB(0, y, width, 1, pixels, 0, width)
     }
-    internal fun enlargeForOcr(source: BufferedImage): BufferedImage {
-        val scale = minOf(2.0, 2400.0 / maxOf(source.width, source.height))
+
+    private fun deskew(source: BufferedImage, transform: PhotoTransform): BufferedImage {
+        if (transform.angle == 0.0 && !source.colorModel.hasAlpha()) return source
+        val output = BufferedImage(transform.width, transform.height, BufferedImage.TYPE_INT_RGB)
+        val g = output.createGraphics()
+        try {
+            g.color = java.awt.Color.WHITE
+            g.fillRect(0, 0, output.width, output.height)
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.translate(output.width / 2.0, output.height / 2.0)
+            g.rotate(Math.toRadians(transform.angle))
+            g.scale(transform.scale, transform.scale)
+            g.translate(-source.width / 2.0, -source.height / 2.0)
+            g.drawImage(source, 0, 0, null)
+        } finally { g.dispose() }
+        return output
+    }
+
+    private fun recognizeRaster(oriented: BufferedImage, tesseract: PageOcr): Result {
+        val initial = PhotoAnalysis(oriented.width, oriented.height, oriented.rows())
+        val transform = PhotoTransform(oriented.width, oriented.height, initial.skewDegrees())
+        val page = deskew(oriented, transform)
+        val found = PhotoWords()
+        try {
+            val analysis = if (page === oriented) initial else PhotoAnalysis(page.width, page.height, page.rows())
+            fun read(scan: BufferedImage, mode: Int, labels: Boolean = false) {
+                tesseract.setPageSegMode(mode)
+                // Tess4J copies the input raster twice. Use one byte per pixel on large pages.
+                val input = if (scan.width * scan.height > LARGE_PAGE && scan.type != BufferedImage.TYPE_BYTE_GRAY)
+                    grayCopy(scan) else scan
+                val candidates = try { tesseract.getWords(input, ITessAPI.TessPageIteratorLevel.RIL_WORD) }
+                    finally { if (input !== scan) input.flush() }
+                for (word in candidates) {
+                    val value = word.text?.trim() ?: continue
+                    val raw = word.boundingBox ?: continue
+                    val x = raw.x * page.width / scan.width
+                    val y = raw.y * page.height / scan.height
+                    val right = kotlin.math.ceil(raw.maxX * page.width / scan.width).toInt()
+                    val bottom = kotlin.math.ceil(raw.maxY * page.height / scan.height).toInt()
+                    if (!OcrWordFilter.keep(value, word.confidence, page.width, page.height,
+                            x, y, right, bottom, page::getRGB)) continue
+                    if (ColoredInk.mostlyBlue(page, java.awt.Rectangle(x, y, right - x, bottom - y))) continue
+                    found.add(value, word.confidence, intArrayOf(x, y, right, bottom), labels)
+                    if (found.full()) break
+                }
+            }
+            fun processed(normalize: Boolean, labels: Boolean = false) {
+                val processed = if (normalize) normalizeLighting(page, analysis, labels) else enhanceContrast(page)
+                val enlarged = enlargeForOcr(processed, if (labels && transform.angle != 0.0) 3000 else 2400)
+                try {
+                    read(enlarged, if (labels) ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT else ITessAPI.TessPageSegMode.PSM_AUTO, labels)
+                    if (!labels && !analysis.colorGraphics && normalize != analysis.uneven && !found.reliable(analysis))
+                        read(enlarged, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT)
+                } finally {
+                    if (enlarged !== processed) enlarged.flush()
+                    processed.flush()
+                }
+            }
+            if (analysis.uneven) processed(normalize = true)
+            else read(page, ITessAPI.TessPageSegMode.PSM_AUTO)
+            if (!found.reliable(analysis)) {
+                processed(normalize = !analysis.uneven)
+                if (analysis.colorGraphics && !found.reliable(analysis)) processed(normalize = true, labels = true)
+                if (!analysis.colorGraphics && !found.reliable(analysis)) read(page, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT)
+            }
+            if (analysis.colorGraphics && !found.full()) readChartLabels(page, tesseract, found)
+        } finally {
+            tesseract.release()
+            if (page !== oriented) page.flush()
+        }
+
+        val layout = com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("version", 1)
+        val words = layout.putArray("words")
+        val text = found.lines().joinToString("\n") { line ->
+            line.joinToString(" ") { word ->
+                val entry = words.addArray().add(word.text)
+                transform.originalBox(word.box).forEach { entry.add(it) }
+                word.text
+            }
+        }
+        return Result(text, layout)
+    }
+    private fun readChartLabels(page: BufferedImage, tess: PageOcr, found: PhotoWords) {
+        val rows = page.rows()
+        val labels = ChartLabels.detect(page.width, page.height, rows, found) ?: return
+        val scale = labels.scale()
+        if (scale < 2) return
+        val sheet = BufferedImage(labels.width(), labels.height(), BufferedImage.TYPE_INT_RGB)
+        val enlarged = BufferedImage(sheet.width * scale, sheet.height * scale, BufferedImage.TYPE_BYTE_GRAY)
+        try {
+            tess.setPageSegMode(ITessAPI.TessPageSegMode.PSM_SINGLE_BLOCK)
+            for (soft in listOf(false, true)) {
+                sheet.setRGB(0, 0, sheet.width, sheet.height, labels.patches(rows, soft), 0, sheet.width)
+                val g = enlarged.createGraphics()
+                try {
+                    g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                    g.drawImage(sheet, 0, 0, enlarged.width, enlarged.height, null)
+                } finally { g.dispose() }
+                for (word in tess.getWords(enlarged, ITessAPI.TessPageIteratorLevel.RIL_WORD)) {
+                    val b = word.boundingBox ?: continue
+                    labels.accept(word.text, word.confidence, b.x, b.y, b.x + b.width, b.y + b.height)
+                }
+                if (!labels.retry()) break
+            }
+            labels.merge(found, tess::knownWord)
+        } finally { enlarged.flush(); sheet.flush() }
+
+        val heading = labels.heading() ?: return
+        val source = BufferedImage(heading.width, heading.height, BufferedImage.TYPE_INT_RGB)
+        val line = BufferedImage(heading.width * ChartHeading.SCALE, heading.height * ChartHeading.SCALE,
+            BufferedImage.TYPE_BYTE_GRAY)
+        try {
+            source.setRGB(0, 0, heading.width, heading.height, heading.pixels, 0, heading.width)
+            val g = line.createGraphics()
+            try {
+                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                g.drawImage(source, 0, 0, line.width, line.height, null)
+            } finally { g.dispose() }
+            tess.setPageSegMode(ITessAPI.TessPageSegMode.PSM_SINGLE_LINE)
+            for (word in tess.getWords(line, ITessAPI.TessPageIteratorLevel.RIL_WORD)) {
+                val b = word.boundingBox ?: continue
+                heading.confirm(found, word.text, word.confidence, b.x, b.y, b.x + b.width, b.y + b.height)
+            }
+        } finally { line.flush(); source.flush() }
+    }
+
+    internal fun recognizeRaster(image: BufferedImage): Result = recognizeRaster(image, createTesseract())
+
+    internal fun enlargeForOcr(source: BufferedImage, target: Int = 2400): BufferedImage {
+        val scale = minOf(2.0, target.toDouble() / maxOf(source.width, source.height))
         if (scale < 1.1) return source
         val result = BufferedImage((source.width * scale).toInt(), (source.height * scale).toInt(), BufferedImage.TYPE_INT_RGB)
         val g = result.createGraphics()
         try { g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC); g.drawImage(source, 0, 0, result.width, result.height, null) } finally { g.dispose() }
         return result
     }
-    internal fun normalizeLighting(source: BufferedImage): BufferedImage {
-        val w = source.width; val h = source.height; val pixels = source.getRGB(0, 0, w, h, null, 0, w)
-        val gray = IntArray(pixels.size); val horizontal = IntArray(pixels.size)
-        for (i in pixels.indices) { val p = pixels[i]; gray[i] = ((p shr 16 and 255) * 299 + (p shr 8 and 255) * 587 + (p and 255) * 114) / 1000 }
-        val radius = (maxOf(w, h) / 30).coerceIn(15, 75)
-        for (y in 0 until h) {
-            val offset = y * w; var sum = 0
-            for (x in 0..minOf(radius, w - 1)) sum += gray[offset + x]
-            for (x in 0 until w) {
-                if (x > 0) { val add = x + radius; val remove = x - radius - 1; if (add < w) sum += gray[offset + add]; if (remove >= 0) sum -= gray[offset + remove] }
-                horizontal[offset + x] = sum / (minOf(w - 1, x + radius) - maxOf(0, x - radius) + 1)
-            }
+    private const val LARGE_PAGE = 2_000_000
+
+    private fun grayCopy(source: BufferedImage): BufferedImage {
+        val result = BufferedImage(source.width, source.height, BufferedImage.TYPE_BYTE_GRAY)
+        val row = IntArray(source.width)
+        for (y in 0 until source.height) {
+            source.getRGB(0, y, source.width, 1, row, 0, source.width)
+            for (x in row.indices) row[x] = gray(row[x])
+            result.raster.setSamples(0, y, row.size, 1, 0, row)
         }
-        for (x in 0 until w) {
-            var sum = 0
-            for (y in 0..minOf(radius, h - 1)) sum += horizontal[y * w + x]
-            for (y in 0 until h) {
-                if (y > 0) { val add = y + radius; val remove = y - radius - 1; if (add < h) sum += horizontal[add * w + x]; if (remove >= 0) sum -= horizontal[remove * w + x] }
-                val average = sum / (minOf(h - 1, y + radius) - maxOf(0, y - radius) + 1)
-                val value = (220 + (gray[y * w + x] - average) * 3).coerceIn(0, 255)
-                pixels[y * w + x] = -0x1000000 or (value shl 16) or (value shl 8) or value
-            }
-        }
-        gray.fill(0); horizontal.fill(0)
-        return BufferedImage(w, h, BufferedImage.TYPE_INT_RGB).also { it.setRGB(0, 0, w, h, pixels, 0, w); pixels.fill(0) }
+        return result
+    }
+
+    private fun gray(p: Int) = ((p shr 16 and 255) * 299 + (p shr 8 and 255) * 587 + (p and 255) * 114) / 1000
+
+    private fun grayTarget(source: BufferedImage) = BufferedImage(source.width, source.height,
+        if (source.width * source.height > LARGE_PAGE) BufferedImage.TYPE_BYTE_GRAY else BufferedImage.TYPE_INT_RGB)
+
+    private fun BufferedImage.writeGray(y: Int, argb: IntArray) {
+        // setRGB would apply an sRGB transfer curve. Keep the actual luminance bytes for OCR.
+        if (type == BufferedImage.TYPE_BYTE_GRAY) {
+            for (x in argb.indices) argb[x] = argb[x] and 255
+            raster.setSamples(0, y, width, 1, 0, argb)
+        } else setRGB(0, y, width, 1, argb, 0, width)
+    }
+
+    private fun normalizeLighting(source: BufferedImage, analysis: PhotoAnalysis, labels: Boolean): BufferedImage {
+        val result = grayTarget(source)
+        analysis.normalize(source.rows(), { y, pixels -> result.writeGray(y, pixels) }, labels)
+        return result
     }
     internal fun enhanceContrast(source: BufferedImage): BufferedImage {
-        val width = source.width; val height = source.height
-        val pixels = source.getRGB(0, 0, width, height, null, 0, width)
+        val width = source.width
+        val height = source.height
+        val pixels = IntArray(width)
         val histogram = IntArray(256)
-        for (pixel in pixels) { val gray = ((pixel shr 16 and 255) * 299 + (pixel shr 8 and 255) * 587 + (pixel and 255) * 114) / 1000; histogram[gray]++ }
-        fun percentile(target: Int): Int { var total = 0; for (i in histogram.indices) { total += histogram[i]; if (total >= target) return i }; return 255 }
-        val low = percentile((pixels.size / 100).coerceAtLeast(1)); val high = percentile((pixels.size * 99 / 100).coerceAtLeast(1))
-        val span = (high - low).coerceAtLeast(1)
-        for (i in pixels.indices) {
-            val pixel = pixels[i]; val gray = ((pixel shr 16 and 255) * 299 + (pixel shr 8 and 255) * 587 + (pixel and 255) * 114) / 1000
-            val value = if (span < 25) gray else ((gray - low) * 255 / span).coerceIn(0, 255)
-            pixels[i] = -0x1000000 or (value shl 16) or (value shl 8) or value
+        for (y in 0 until height) {
+            source.getRGB(0, y, width, 1, pixels, 0, width)
+            for (p in pixels) histogram[gray(p)]++
         }
-        return BufferedImage(width, height, BufferedImage.TYPE_INT_RGB).also { it.setRGB(0, 0, width, height, pixels, 0, width); pixels.fill(0) }
-    }
-    private fun overlaps(a: java.awt.Rectangle, b: java.awt.Rectangle): Boolean {
-        val intersection = a.intersection(b)
-        if (intersection.isEmpty) return false
-        val area = intersection.width.toDouble() * intersection.height
-        return area / minOf(a.width.toDouble() * a.height, b.width.toDouble() * b.height) >= 0.6
+        fun percentile(target: Int): Int {
+            var total = 0
+            for (i in histogram.indices) {
+                total += histogram[i]
+                if (total >= target) return i
+            }
+            return 255
+        }
+        val low = percentile((width * height / 100).coerceAtLeast(1))
+        val high = percentile((width * height * 99 / 100).coerceAtLeast(1))
+        val span = high - low
+        val result = grayTarget(source)
+        for (y in 0 until height) {
+            source.getRGB(0, y, width, 1, pixels, 0, width)
+            for (x in pixels.indices) {
+                val gray = gray(pixels[x])
+                val value = if (span < 25) gray else ((gray - low) * 255 / span).coerceIn(0, 255)
+                pixels[x] = -0x1000000 or (value * 0x010101)
+            }
+            result.writeGray(y, pixels)
+        }
+        return result
     }
 
     internal fun pdfScale(width: Float, height: Float): Float {

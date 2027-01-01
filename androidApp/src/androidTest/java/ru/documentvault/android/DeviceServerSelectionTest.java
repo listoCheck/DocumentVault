@@ -15,12 +15,16 @@ import static org.junit.Assert.*;
 public final class DeviceServerSelectionTest {
     @Test public void defaultAndCustomServerSurviveScreenChanges() throws Exception {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
-        SharedPreferences prefs = runner.getTargetContext().getSharedPreferences("MainActivity", 0);
+        // getPreferences uses the activity's local class name, which changes with the test application id.
+        Intent launch = new Intent(runner.getTargetContext(), MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        Activity activity = runner.startActivitySync(launch);
+        SharedPreferences prefs = activity.getPreferences(Activity.MODE_PRIVATE);
         boolean hadValue = prefs.contains("server_address"); String previous = prefs.getString("server_address", null);
-        Activity activity = null;
         try {
             prefs.edit().remove("server_address").commit();
-            activity = runner.startActivitySync(new Intent(runner.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            runner.runOnMainSync(activity::finish);
+            activity = runner.startActivitySync(launch);
             Activity screen = activity;
             runner.runOnMainSync(() -> {
                 EditText address = (EditText) DeviceUiTest.findByHint(screen.getWindow().getDecorView(), "https://example.com");
@@ -36,6 +40,14 @@ public final class DeviceServerSelectionTest {
             java.lang.reflect.Method remember = MainActivity.class.getDeclaredMethod("rememberServer", String.class); remember.setAccessible(true);
             remember.invoke(activity, "https://other.example.org");
             assertEquals("https://other.example.org", prefs.getString("server_address", null));
+            runner.runOnMainSync(activity::finish);
+            activity = runner.startActivitySync(launch);
+            Activity reopened = activity;
+            runner.runOnMainSync(() -> {
+                EditText saved = (EditText) DeviceUiTest.findByHint(reopened.getWindow().getDecorView(), "https://example.com");
+                assertNotNull(saved);
+                assertEquals("https://other.example.org", saved.getText().toString());
+            });
         } finally {
             if (activity != null) activity.finish();
             SharedPreferences.Editor editor = prefs.edit(); if (hadValue) editor.putString("server_address", previous); else editor.remove("server_address"); editor.commit();

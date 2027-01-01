@@ -53,6 +53,14 @@ class FxDesktopTest {
         Platform.setImplicitExit(false)
         lateinit var window: Stage; lateinit var app: VaultFxApp
         fun nodes(): Set<Node> = window.scene.root.lookupAll("*")
+        fun capture(name: String) {
+            val root = window.scene.root
+            root.applyCss(); root.layout()
+            val image = root.snapshot(SnapshotParameters(), null as WritableImage?)
+            val out = BufferedImage(image.width.toInt(), image.height.toInt(), BufferedImage.TYPE_INT_ARGB)
+            for (y in 0 until out.height) for (x in 0 until out.width) out.setRGB(x, y, image.pixelReader.getArgb(x, y))
+            val repoDir = java.io.File("build/reports/ui"); repoDir.mkdirs(); ImageIO.write(out, "png", repoDir.resolve(name))
+        }
         fun button(text: String): Button = nodes().filterIsInstance<Button>().first { it.text == text }
         fun awaitStatus(value: String) {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
@@ -82,6 +90,11 @@ class FxDesktopTest {
                     val method = VaultFxApp::class.java.getDeclaredMethod("error", String::class.java); method.isAccessible = true; method.invoke(app, "Сначала войдите в аккаунт.")
                     failure.get()?.let { throw it }
                 }
+                capture("javafx-login.png")
+                button("Создать аккаунт").fire()
+                assertTrue(button("Зарегистрироваться").isVisible)
+                capture("javafx-register.png")
+                button("Уже есть аккаунт").fire()
                 verifyErrorDialog()
                 button("Светлая тема").fire(); assertTrue(prefs.getBoolean("lightTheme", false)); verifyErrorDialog(); button("Тёмная тема").fire()
                 val fields = nodes().filterIsInstance<TextField>()
@@ -93,6 +106,7 @@ class FxDesktopTest {
             fx {
                 val fields = nodes().filterIsInstance<TextField>()
                 assertTrue(fields.none { it.accessibleText == "Пароль входа" && it.parent.isVisible })
+                capture("javafx-unlock.png")
                 fields.first { it.accessibleText == "Пароль восстановления" }.text = recovery
                 button("Открыть хранилище").fire()
             }
@@ -100,13 +114,31 @@ class FxDesktopTest {
             fx {
                 val list = nodes().filterIsInstance<ListView<*>>().first(); assertEquals(listOf(id), list.items.toList())
                 val root = window.scene.root; root.applyCss(); root.layout()
-                fun capture(name: String) {
-                    val image = root.snapshot(SnapshotParameters(), null as WritableImage?); val out = BufferedImage(image.width.toInt(), image.height.toInt(), BufferedImage.TYPE_INT_ARGB)
-                    for (y in 0 until out.height) for (x in 0 until out.width) out.setRGB(x, y, image.pixelReader.getArgb(x, y))
-                    val dir = temp.resolve("screens").toFile(); dir.mkdirs(); ImageIO.write(out, "png", dir.resolve(name))
-                    val repoDir = java.io.File("build/reports/ui"); repoDir.mkdirs(); ImageIO.write(out, "png", repoDir.resolve(name))
-                }
                 capture("javafx-dark.png"); button("Светлая тема").fire(); root.applyCss(); root.layout(); capture("javafx-light.png")
+            }
+            val resized = CountDownLatch(1)
+            var oldWidth = 0.0
+            var oldHeight = 0.0
+            fx {
+                oldWidth = window.width
+                oldHeight = window.height
+                window.scene.widthProperty().addListener { _, _, width ->
+                    if (width.toDouble() <= 900.0) resized.countDown()
+                }
+                window.width = 900.0
+                window.height = 660.0
+            }
+            assertTrue(resized.await(5, TimeUnit.SECONDS), "Compact window did not finish resizing")
+            fx {
+                capture("javafx-compact.png")
+                for (title in listOf("+ Добавить файл", "Заблокировать", "Тёмная тема")) {
+                    val action = button(title)
+                    val bounds = action.localToScene(action.boundsInLocal)
+                    assertTrue(bounds.minX >= 0 && bounds.minY >= 0 &&
+                        bounds.maxX <= window.scene.width && bounds.maxY <= window.scene.height, title)
+                }
+                window.width = oldWidth
+                window.height = oldHeight
             }
             fun menuItem(title: String): javafx.scene.control.MenuItem {
                 window.scene.root.applyCss(); window.scene.root.layout()
@@ -160,14 +192,34 @@ class FxDesktopTest {
             val moved = VaultCrypto.decrypt(master, api.metadata(token, id)!!, "metadata:$id".toByteArray())
             try { assertEquals("Работа", com.fasterxml.jackson.databind.ObjectMapper().readTree(moved)["folder"].asText()) } finally { moved.fill(0) }
             fx {
-                button("Корень").fire()
+                val begin=VaultFxApp::class.java.getDeclaredMethod("beginDocumentDrag",String::class.java).apply { isAccessible=true }
+                val drop=VaultFxApp::class.java.getDeclaredMethod("completeDocumentDrop",String::class.java,String::class.java).apply { isAccessible=true }
+                assertEquals(true,begin.invoke(app,id))
+                assertEquals(false,drop.invoke(app,"not-a-document",""))
+                assertEquals(false,drop.invoke(app,id,"Работа"))
+                val generation=VaultFxApp::class.java.getDeclaredField("accessGeneration").apply { isAccessible=true }
+                val original=generation.getLong(app)
+                try { generation.setLong(app,original+1);assertEquals(false,drop.invoke(app,id,"")) } finally { generation.setLong(app,original) }
+                assertEquals(true,drop.invoke(app,id,""))
+            }
+            awaitStatus("Документ перемещён")
+            val rootMetadata=VaultCrypto.decrypt(master,api.metadata(token,id)!!,"metadata:$id".toByteArray())
+            try { assertEquals("",com.fasterxml.jackson.databind.ObjectMapper().readTree(rootMetadata)["folder"].asText()) } finally { rootMetadata.fill(0) }
+            fx {
+                val begin=VaultFxApp::class.java.getDeclaredMethod("beginDocumentDrag",String::class.java).apply { isAccessible=true }
+                val drop=VaultFxApp::class.java.getDeclaredMethod("completeDocumentDrop",String::class.java,String::class.java).apply { isAccessible=true }
+                assertEquals(true,begin.invoke(app,id));assertEquals(true,drop.invoke(app,id,"Работа"))
+            }
+            awaitStatus("Документ перемещён")
+            fx {
+                button("Без папки").fire()
                 val list = nodes().filterIsInstance<ListView<*>>().first()
                 assertTrue(list.items.isEmpty(), "Moved document must not remain in the root folder")
                 val tile = nodes().filterIsInstance<Button>().first { it.text == "Работа" && it.styleClass.contains("folder-tile") }
                 assertTrue(tile.isVisible, "Root must show folder tiles")
                 tile.fire()
                 assertEquals(listOf(id), list.items.toList())
-                button("..").fire(); assertTrue(list.items.isEmpty(), "Parent returns to the root")
+                button("Без папки").fire(); assertTrue(list.items.isEmpty(), "Parent returns to the root")
             }
             fx { nodes().filterIsInstance<Button>().first { it.text == "Работа" && it.styleClass.contains("folder-tile") }.fire(); val list = nodes().filterIsInstance<ListView<*>>().first(); assertEquals(listOf(id), list.items.toList()); button("Обновить").fire() }
             awaitStatus("Документы обновлены")
@@ -215,7 +267,7 @@ class FxDesktopTest {
                 menu.hide(); button("Тёмная тема").fire(); menu.show(cell, javafx.geometry.Side.RIGHT, 0.0, 0.0); menu.scene.root.applyCss()
                 val darkText = menu.scene.root.lookupAll(".label").filterIsInstance<Label>().first { it.text == "Открыть документ" }.textFill as javafx.scene.paint.Color
                 val darkBackground = menu.scene.root.lookupAll("*").filterIsInstance<javafx.scene.layout.Region>().first { it.background != null && it.background.fills.isNotEmpty() }.background.fills.first().fill as javafx.scene.paint.Color
-                assertTrue(darkText.red < 0.4 && darkBackground.red > 0.8, "Menu must be legible in dark theme: $darkText on $darkBackground")
+                assertTrue(darkText.red > 0.7 && darkBackground.red < 0.4, "Menu must be legible in dark theme: $darkText on $darkBackground")
                 menu.hide()
                 assertTrue(listOf("Открыть документ", "Просмотр с текстом OCR", "Переименовать", "Редактировать текст OCR", "Удалить").all { title -> menu.items.any { it.text == title } })
                 menuItem("Открыть документ").fire()
@@ -238,6 +290,28 @@ class FxDesktopTest {
                 assertTrue(preview.scene.root.lookupAll("*").filterIsInstance<Label>().any { it.text == "Страница 2 из 2" })
                 preview.close()
             }
+            fx {
+                val failure = AtomicReference<Throwable>()
+                Platform.runLater {
+                    val pane = javafx.stage.Window.getWindows().first { it !== window && it.scene?.root is javafx.scene.control.DialogPane }.scene.root as javafx.scene.control.DialogPane
+                    try {
+                        val picker = pane.lookup(".date-picker") as javafx.scene.control.DatePicker
+                        val save = pane.lookupButton(javafx.scene.control.ButtonType.OK) as Button
+                        assertEquals("31.12.2030", picker.editor.text)
+                        picker.editor.text = "31.02.2030"
+                        assertTrue(save.isDisable)
+                        picker.editor.text = "2030-12-31"
+                        assertTrue(!save.isDisable)
+                        save.fire()
+                    } catch (e: Throwable) {
+                        failure.set(e)
+                        (pane.lookupButton(javafx.scene.control.ButtonType.CANCEL) as Button).fire()
+                    }
+                }
+                menuItem("Изменить срок").fire()
+                failure.get()?.let { throw it }
+            }
+            awaitStatus("Срок сохранён")
             fx {
                 Platform.runLater {
                     val popup = javafx.stage.Window.getWindows().first { it !== window && it.scene?.root is javafx.scene.control.DialogPane }
@@ -305,7 +379,9 @@ class FxDesktopTest {
                 assertTrue(preview.scene.root.lookupAll("*").filterIsInstance<javafx.scene.control.TextArea>().isEmpty())
                 val hover = javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_MOVED, imageView.boundsInLocal.width * .2, imageView.boundsInLocal.height * .25, 0.0, 0.0, javafx.scene.input.MouseButton.NONE, 0, false, false, false, false, false, false, false, false, false, false, null)
                 imageView.onMouseMoved.handle(hover); assertEquals(javafx.scene.Cursor.TEXT, imageView.cursor)
-                val select = javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_PRESSED, imageView.boundsInLocal.width * .2, imageView.boundsInLocal.height * .25, 0.0, 0.0, javafx.scene.input.MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, true, null)
+                // fireEvent takes scene coordinates. Toolbar height may vary with font and scale.
+                val press = imageView.localToScene(imageView.boundsInLocal.width * .2, imageView.boundsInLocal.height * .25)
+                val select = javafx.scene.input.MouseEvent(javafx.scene.input.MouseEvent.MOUSE_PRESSED, press.x, press.y, 0.0, 0.0, javafx.scene.input.MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, true, null)
                 javafx.event.Event.fireEvent(imageView, select)
                 preview.scene.root.lookupAll("*").filterIsInstance<Button>().first { it.text == "Копировать выделенное" }.fire()
                 assertEquals("DOCUMENT", javafx.scene.input.Clipboard.getSystemClipboard().string)
@@ -314,7 +390,7 @@ class FxDesktopTest {
                 val screenshot = BufferedImage(screen.width.toInt(), screen.height.toInt(), BufferedImage.TYPE_INT_ARGB)
                 for (y in 0 until screenshot.height) for (x in 0 until screenshot.width) screenshot.setRGB(x, y, screen.pixelReader.getArgb(x, y))
                 val uiDir = java.io.File("build/reports/ui"); uiDir.mkdirs(); ImageIO.write(screenshot, "png", uiDir.resolve("javafx-ocr-copy.png"))
-                assertEquals(javafx.scene.paint.Color.rgb(224, 226, 225), imageView.image.pixelReader.getColor(121, 201))
+                assertEquals(javafx.scene.paint.Color.rgb(224, 226, 225), imageView.image.pixelReader.getColor(118, 198))
                 val before = imageView.fitWidth
                 fun wheel(delta: Double) = javafx.scene.input.ScrollEvent(javafx.scene.input.ScrollEvent.SCROLL, 300.0, 300.0, 300.0, 300.0, false, false, false, false, false, false, 0.0, delta, 0.0, delta, javafx.scene.input.ScrollEvent.HorizontalTextScrollUnits.NONE, 0.0, javafx.scene.input.ScrollEvent.VerticalTextScrollUnits.NONE, 0.0, 0, null)
                 repeat(9) { javafx.event.Event.fireEvent(scroll, wheel(120.0)) }

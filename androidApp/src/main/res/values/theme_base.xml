@@ -1,0 +1,4 @@
+<resources>
+    <style name="VaultBase" parent="android:style/Theme.Material.Light.NoActionBar" />
+    <style name="VaultAlertBase" parent="android:style/Theme.Material.Light.Dialog.Alert" />
+</resources>

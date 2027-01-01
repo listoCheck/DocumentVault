@@ -21,8 +21,9 @@ final class ZoomImageView extends ImageView {
     private boolean selecting;
     private android.view.ActionMode selectionMode;
     private static final class Word {
-        final String text; final RectF bounds;
-        Word(String text, RectF bounds) { this.text = text; this.bounds = bounds; }
+        final String text; final RectF bounds; final float rise;
+        Word(String text, RectF bounds, float rise) { this.text=text; this.bounds=bounds; this.rise=rise; }
+        float offset(float x) { return rise*(Math.max(0,Math.min(1,(x-bounds.left)/bounds.width()))-.5f); }
     }
 
     ZoomImageView(Context context) {
@@ -51,12 +52,18 @@ final class ZoomImageView extends ImageView {
     }
     void setOcrLayout(org.json.JSONObject layout) {
         words.clear(); selectionStart = selectionEnd = -1;
-        if (layout == null) return;
+        if (layout == null) { resetZoom();return; }
+        org.json.JSONArray rises=layout.optJSONArray("rises");
+        resetZoom();
         org.json.JSONArray values = layout.optJSONArray("words"); if (values == null) return;
         for (int i = 0; i < Math.min(values.length(), 3000); i++) {
             org.json.JSONArray item = values.optJSONArray(i); if (item == null || item.length() != 5) continue;
             String value = item.optString(0, "").trim(); float l = (float) item.optDouble(1, Double.NaN), t = (float) item.optDouble(2, Double.NaN), r = (float) item.optDouble(3, Double.NaN), b = (float) item.optDouble(4, Double.NaN);
-            if (!value.isEmpty() && Float.isFinite(l) && Float.isFinite(t) && Float.isFinite(r) && Float.isFinite(b) && l >= 0 && t >= 0 && r <= 1 && b <= 1 && r > l && b > t) words.add(new Word(value, new RectF(l, t, r, b)));
+            if (!value.isEmpty() && Float.isFinite(l) && Float.isFinite(t) && Float.isFinite(r) && Float.isFinite(b) && l >= 0 && t >= 0 && r <= 1 && b <= 1 && r > l && b > t) {
+                float rise=rises==null ? 0f : (float)rises.optDouble(i,0);
+                float limit=2*Math.min(t,1-b);
+                words.add(new Word(value,new RectF(l,t,r,b),Float.isFinite(rise)?Math.max(-limit,Math.min(limit,rise)):0));
+            }
         }
     }
     private int hitWord(float x, float y, boolean nearest) {
@@ -65,8 +72,12 @@ final class ZoomImageView extends ImageView {
         float[] point = {x, y}; inverse.mapPoints(point); point[0] /= drawable.getIntrinsicWidth(); point[1] /= drawable.getIntrinsicHeight();
         int best = -1; float distance = Float.MAX_VALUE;
         for (int i = 0; i < words.size(); i++) { RectF b = words.get(i).bounds;
-            if (b.contains(point[0], point[1])) return i;
-            if (nearest) { float dx = point[0] - b.centerX(), dy = point[1] - b.centerY(), d = dx * dx + dy * dy; if (d < distance) { distance = d; best = i; } }
+            float localY=point[1]-words.get(i).offset(point[0]);
+            if (b.contains(point[0],localY)) return i;
+            if (nearest) {
+                float dx=point[0]-Math.max(b.left,Math.min(b.right,point[0])), dy=localY-b.centerY(), d=dx*dx+dy*dy;
+                if (d<distance) { distance=d; best=i; }
+            }
         } return best;
     }
     String selectedText() {
@@ -82,7 +93,16 @@ final class ZoomImageView extends ImageView {
         super.onDraw(canvas); Drawable drawable = getDrawable(); if (drawable == null || selectionStart < 0 || selectionEnd < 0) return;
         android.graphics.Paint paint = new android.graphics.Paint(); paint.setColor(android.graphics.Color.argb(95, 100, 150, 255));
         for (int i = Math.min(selectionStart, selectionEnd); i <= Math.max(selectionStart, selectionEnd); i++) {
-            RectF b = new RectF(words.get(i).bounds); b.left *= drawable.getIntrinsicWidth(); b.right *= drawable.getIntrinsicWidth(); b.top *= drawable.getIntrinsicHeight(); b.bottom *= drawable.getIntrinsicHeight(); transform.mapRect(b); canvas.drawRect(b, paint);
+            Word word=words.get(i);
+            RectF b=new RectF(word.bounds);
+            b.left*=drawable.getIntrinsicWidth(); b.right*=drawable.getIntrinsicWidth();
+            b.top*=drawable.getIntrinsicHeight(); b.bottom*=drawable.getIntrinsicHeight();
+            canvas.save();
+            canvas.concat(transform);
+            canvas.translate(b.left,b.top-word.rise*drawable.getIntrinsicHeight()/2);
+            canvas.skew(0,word.rise*drawable.getIntrinsicHeight()/b.width());
+            canvas.drawRect(0,0,b.width(),b.height(),paint);
+            canvas.restore();
         }
     }
     @Override public void setImageBitmap(android.graphics.Bitmap bitmap) { super.setImageBitmap(bitmap); resetZoom(); }
@@ -119,7 +139,7 @@ final class ZoomImageView extends ImageView {
             case MotionEvent.ACTION_POINTER_DOWN: dragging = false; break;
             case MotionEvent.ACTION_MOVE:
                 if (selecting && !scaleDetector.isInProgress()) { int hit = hitWord(event.getX(), event.getY(), true); if (hit >= 0) { selectionEnd = hit; invalidate(); } break; }
-                if (dragging && !scaleDetector.isInProgress() && zoom > 1f) { transform.postTranslate(event.getX() - lastX, event.getY() - lastY); constrain(); setImageMatrix(transform); }
+                if (dragging && !scaleDetector.isInProgress() && (zoom > 1f || (getDrawable()!=null && (getDrawable().getIntrinsicWidth()*baseScale>getWidth() || getDrawable().getIntrinsicHeight()*baseScale>getHeight())))) { transform.postTranslate(event.getX() - lastX, event.getY() - lastY); constrain(); setImageMatrix(transform); }
                 lastX = event.getX(); lastY = event.getY(); break;
             case MotionEvent.ACTION_POINTER_UP: dragging = false; break;
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:

@@ -1,80 +1,112 @@
-.app { -fx-background-color: #0f1117; -fx-font-family: "Segoe UI"; -fx-font-size: 13px; -fx-text-fill: #f2f2ec; }
-.app:light { -fx-background-color: #f4f4f9; }
-.app .label { -fx-text-fill: #f2f2ec; }
-.app:light .label { -fx-text-fill: #1c1b24; }
-.app .logo { -fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #c8ff45; }
-.app:light .logo { -fx-text-fill: #4c7208; }
-.app .brand { -fx-font-size: 16px; -fx-font-weight: bold; }
-.app .eyebrow { -fx-font-size: 10px; -fx-font-weight: bold; -fx-text-fill: #b49dff; }
-.app:light .eyebrow { -fx-text-fill: #5c3a99; }
-.app .title { -fx-font-size: 34px; -fx-font-weight: bold; }
-.app .muted, .app .status, .app .tiny { -fx-text-fill: #aab1bd; }
-.app:light .muted, .app:light .status, .app:light .tiny { -fx-text-fill: #585767; }
-.app .tiny { -fx-font-size: 9px; }
-.app .card { -fx-background-color: #191c25; -fx-background-radius: 12px; -fx-padding: 20px; }
-.app:light .card { -fx-background-color: #ffffff; }
-.app .text-field, .app .password-field { -fx-background-color: #222630; -fx-background-radius: 8px; -fx-padding: 11px 12px; -fx-text-fill: #f2f2ec; -fx-prompt-text-fill: #9ba2af; -fx-highlight-fill: #75669e; }
-.app:light .text-field, .app:light .password-field { -fx-background-color: #e8e7f0; -fx-text-fill: #1c1b24; -fx-prompt-text-fill: #686577; }
-.app .button { -fx-background-radius: 8px; -fx-padding: 10px 16px; -fx-cursor: hand; -fx-font-weight: bold; }
-.app .secondary { -fx-background-color: #222630; -fx-text-fill: #f2f2ec; }
-.app .secondary:hover { -fx-background-color: #34394a; }
-.app:light .secondary { -fx-background-color: #e8e7f0; -fx-text-fill: #1c1b24; }
-.app:light .secondary:hover { -fx-background-color: #d9d6e6; }
-.app .primary { -fx-background-color: #c8ff45; -fx-text-fill: #101217; }
-.app .primary:hover { -fx-background-color: #ddff80; }
-.app .button:focused, .app .text-field:focused, .app .list-view:focused { -fx-border-color: #b49dff; -fx-border-radius: 8px; }
-.app .list-view { -fx-background-color: transparent; -fx-control-inner-background: #191c25; -fx-border-color: transparent; }
-.app .list-cell { -fx-background-color: transparent; -fx-text-fill: #f2f2ec; -fx-padding: 14px; }
-.app .list-cell:filled:selected { -fx-background-color: #373846; -fx-background-radius: 8px; -fx-text-fill: #c8ff45; }
-.app:light .list-view { -fx-control-inner-background: #ffffff; }
-.app:light .list-cell { -fx-text-fill: #1c1b24; }
-.app:light .list-cell:filled:selected { -fx-background-color: #ded7f4; -fx-text-fill: #2b213d; }
-.vault-context-menu { -fx-background-color: #ffffff; -fx-background-radius: 10; -fx-padding: 6; -fx-border-color: #c8c4d3; -fx-border-radius: 10; }
-.vault-menu-light { -fx-background-color: #ffffff; -fx-background-radius: 10; -fx-padding: 6; -fx-border-color: #d2cfde; -fx-border-radius: 10; }
-.vault-context-menu .menu-item { -fx-padding: 9 16; -fx-background-radius: 6; }
-.vault-context-menu .menu-item .label { -fx-text-fill: #1c1b24; }
-.vault-menu-light .menu-item .label { -fx-text-fill: #26232e; }
-.vault-context-menu .menu-item:focused { -fx-background-color: #ece8f8; }
-.vault-menu-light .menu-item:focused { -fx-background-color: #ece8f8; }
-.app .preview-pane { -fx-background-color: transparent; -fx-background-insets: 0; -fx-border-color: #424655; -fx-border-radius: 6; }
-.app .preview-pane > .viewport { -fx-background-color: #101217; }
-.app:light .preview-pane { -fx-border-color: #d2cfde; }
-.app:light .preview-pane > .viewport { -fx-background-color: #e8e7f0; }
-.app .folder-scroll { -fx-background-color: transparent; -fx-background-insets: 0; -fx-padding: 0; }
-.app .folder-scroll > .viewport { -fx-background-color: transparent; }
-.app .folder-chip { -fx-background-color: #222630; -fx-text-fill: #d5d9e3; -fx-padding: 8px 13px; }
-.app .folder-active { -fx-background-color: #c8ff45; -fx-text-fill: #101217; -fx-padding: 8px 13px; }
-.app:light .folder-chip { -fx-background-color: #e8e7f0; -fx-text-fill: #292433; }
-.vault-dialog { -fx-font-family: "Segoe UI"; -fx-font-size: 13px; -fx-background-radius: 12px; -fx-padding: 18px; }
-.vault-dialog-dark, .vault-dialog-dark > .header-panel { -fx-background-color: #191c25; }
-.vault-dialog-light, .vault-dialog-light > .header-panel { -fx-background-color: #ffffff; }
-.vault-dialog-dark .label { -fx-text-fill: #f2f2ec; }
-.vault-dialog-light .label { -fx-text-fill: #1c1b24; }
-.vault-dialog .button { -fx-background-radius: 8px; -fx-padding: 9px 16px; -fx-font-weight: bold; -fx-cursor: hand; }
-.vault-dialog-dark .button { -fx-background-color: #353949; -fx-text-fill: #f2f2ec; }
-.vault-dialog-light .button { -fx-background-color: #e8e7f0; -fx-text-fill: #1c1b24; }
-.vault-dialog .button:default { -fx-background-color: #c8ff45; -fx-text-fill: #101217; }
-.vault-dialog-dark .text-field, .vault-dialog-dark .text-area, .vault-dialog-dark .combo-box { -fx-background-color: #303440; -fx-text-fill: #f2f2ec; }
-.vault-dialog-dark .text-area .content { -fx-background-color: #303440; }
-.vault-dialog-light .text-field, .vault-dialog-light .text-area, .vault-dialog-light .combo-box { -fx-background-color: #e8e7f0; -fx-text-fill: #1c1b24; }
-.app .text-area, .app .text-area .content { -fx-control-inner-background: #222630; -fx-text-fill: #f2f2ec; }
-.app:light .text-area, .app:light .text-area .content { -fx-control-inner-background: #f4f4f9; -fx-text-fill: #1c1b24; }
-.app .split-pane { -fx-background-color: transparent; }
-.app .split-pane-divider { -fx-background-color: transparent; -fx-padding: 0 5px; }
-.app .scroll-bar { -fx-background-color: transparent; }
-.app .scroll-bar .track { -fx-background-color: transparent; }
-.app .scroll-bar .thumb { -fx-background-color: #55596a; -fx-background-radius: 6; }
-.app .scroll-bar .increment-button, .app .scroll-bar .decrement-button { -fx-background-color: transparent; }
-.app:light .scroll-bar .thumb { -fx-background-color: #b6b2c5; }
-.app .folder-tile { -fx-background-color: #292b39; -fx-text-fill: #e2d6ff; -fx-padding: 16px 18px; -fx-min-width: 145px; -fx-pref-width: 145px; -fx-min-height: 100px; -fx-alignment: center; -fx-border-color: #4d4862; -fx-border-radius: 8px; }
-.app .folder-tile:hover { -fx-background-color: #3a3b4d; }
-.app:light .folder-tile { -fx-background-color: #f0ecf9; -fx-text-fill: #4b326d; -fx-border-color: #d3c9e6; }
-.app:light .folder-tile:hover { -fx-background-color: #e3daf5; }
-.app .folder-icon { -fx-fill: #c8ff45; -fx-stroke: #a8d63c; -fx-stroke-width: 1; }
-.app:light .folder-icon { -fx-fill: #9acb2c; -fx-stroke: #62850e; }
-.app .file-icon { -fx-fill: #343949; -fx-stroke: #c7b4ff; -fx-stroke-width: 1.2; }
-.app:light .file-icon { -fx-fill: #e8e2f5; -fx-stroke: #6b5194; }
-.app .list-cell:filled { -fx-background-color: #222630; -fx-background-radius: 8px; -fx-background-insets: 3 0; -fx-graphic-text-gap: 14px; }
-.app:light .list-cell:filled { -fx-background-color: #f1eff7; }
-.app .list-cell:filled:selected { -fx-background-color: #373846; }
-.app:light .list-cell:filled:selected { -fx-background-color: #ded7f4; }
+/* DocumentVault — shared surfaces and states for stages, menus and dialogs. */
+.app, .vault-dialog, .vault-context-menu, .combo-box-popup {
+    -canvas: #101c1b; -panel: #182927; -field: #203431; -hover: #2a413d;
+    -line: #304843; -ink: #eff8f5; -muted: #afc5c0;
+    -accent: #8ce4c1; -primary: #86dfba; -on-primary: #0c332a; -primary-hover: #a3edce;
+    -selected: #22493e; -danger: #ffb3a9; -danger-bg: #4b302e; -amber: #ffcd7d;
+    -fx-font-family: "Segoe UI"; -fx-font-size: 14px;
+    -fx-base: -panel; -fx-background: -canvas; -fx-control-inner-background: -field;
+    -fx-text-base-color: -ink; -fx-text-background-color: -ink; -fx-text-inner-color: -ink;
+    -fx-accent: -accent; -fx-focus-color: -accent; -fx-faint-focus-color: transparent;
+}
+.app:light, .vault-dialog-light, .vault-menu-light {
+    -canvas: #f1f6f4; -panel: #ffffff; -field: #f4f8f7; -hover: #e8f1ee;
+    -line: #d8e4df; -ink: #172e29; -muted: #536c65;
+    -accent: #11654e; -primary: #10644f; -on-primary: white; -primary-hover: #0c523f;
+    -selected: #dcf3e9; -danger: #ad342d; -danger-bg: #fff0ed; -amber: #905600;
+}
+.app { -fx-background-color: -canvas; }
+.label, .check-box, .combo-box .list-cell { -fx-text-fill: -ink; }
+.app-bar, .statusbar, .sidebar { -fx-background-color: -panel; -fx-border-color: -line; }
+.app-bar { -fx-padding: 14 28; -fx-border-width: 0 0 1 0; }
+.statusbar { -fx-padding: 9 28; -fx-border-width: 1 0 0 0; }
+.sidebar { -fx-padding: 26 15 16 15; -fx-border-width: 0 1 0 0; }
+.separator .line { -fx-border-color: -line transparent transparent transparent; -fx-border-width: 1 0 0 0; }
+.brand { -fx-font-size: 20px; -fx-font-weight: bold; }
+.title { -fx-font-size: 28px; -fx-font-weight: bold; }
+.section-title { -fx-font-size: 18px; -fx-font-weight: bold; }
+.eyebrow { -fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: -muted; -fx-padding: 0 12 7 12; }
+.muted, .status { -fx-text-fill: -muted; -fx-font-size: 13px; }
+.warning { -fx-text-fill: -amber; -fx-font-weight: bold; }
+.access, .card {
+    -fx-background-color: -panel; -fx-background-radius: 18;
+    -fx-border-color: -line; -fx-border-radius: 18; -fx-border-width: 1;
+}
+.forms { -fx-padding: 28 42; }
+.hero { -fx-background-color: linear-gradient(to bottom right, #174f43, #10392f); -fx-background-radius: 18 0 0 18; }
+.hero-title { -fx-text-fill: #ffffff; -fx-font-size: 27px; -fx-font-weight: bold; }
+.hero-copy { -fx-text-fill: #c4e5d9; -fx-font-size: 15px; -fx-text-alignment: center; -fx-line-spacing: 5; }
+.card { -fx-padding: 18; }
+.glyph { -fx-stroke: -muted; -fx-fill: transparent; }
+.button, .combo-box, .spinner {
+    -fx-background-color: -field; -fx-background-insets: 0; -fx-background-radius: 10;
+    -fx-border-color: -line; -fx-border-radius: 10; -fx-border-width: 1;
+    -fx-text-fill: -ink; -fx-font-size: 13px; -fx-font-weight: bold;
+    -fx-padding: 10 15; -fx-cursor: hand; -fx-graphic-text-gap: 10;
+}
+.combo-box, .spinner { -fx-padding: 0; }
+.button:hover, .combo-box:hover { -fx-background-color: -hover; }
+.button.primary, .vault-dialog .button:default {
+    -fx-background-color: -primary; -fx-text-fill: -on-primary; -fx-border-color: transparent;
+}
+.button.primary:hover, .vault-dialog .button:default:hover { -fx-background-color: -primary-hover; }
+.button.quiet, .button.nav, .button.folder-chip, .button.link, .button.clear {
+    -fx-background-color: transparent; -fx-border-color: transparent;
+}
+.button.nav, .button.folder-chip, .button.folder-active, .button.new-folder {
+    -fx-alignment: center-left; -fx-padding: 10 11; -fx-font-weight: normal;
+}
+.button.folder-active, .button.new-folder, .button.link { -fx-text-fill: -accent; -fx-font-weight: bold; }
+.button.folder-active { -fx-background-color: -selected; -fx-border-color: transparent; }
+.button.folder-active .glyph, .button:hover .glyph { -fx-stroke: -accent; }
+.button.new-folder { -fx-alignment: center; -fx-padding: 8 12; }
+.button.clear { -fx-font-size: 19px; -fx-padding: 0 8; }
+.button.quiet:hover, .button.nav:hover, .button.folder-chip:hover, .button.link:hover, .button.clear:hover { -fx-background-color: -hover; }
+.button:pressed { -fx-opacity: .78; }
+.button:disabled { -fx-opacity: .52; }
+.button:focused, .button.primary:focused, .button.link:focused, .button.folder-chip:focused, .button.nav:focused, .button.quiet:focused { -fx-border-color: -accent; }
+.button.primary:focused { -fx-border-color: -ink; }
+.text-field, .text-area, .search {
+    -fx-background-color: -field; -fx-background-insets: 0; -fx-background-radius: 10;
+    -fx-padding: 11 13; -fx-text-fill: -ink; -fx-prompt-text-fill: -muted; -fx-border-color: -line; -fx-border-radius: 10;
+    -fx-highlight-fill: -primary; -fx-highlight-text-fill: -on-primary;
+}
+.text-area .content { -fx-background-color: -field; -fx-background-insets: 0; }
+.text-field:focused, .text-area:focused, .search:active { -fx-border-color: -accent; }
+.search { -fx-padding: 0 12; }
+.search .text-field { -fx-background-color: transparent; -fx-border-color: transparent; -fx-padding: 9 0; }
+.folder-scroll, .folder-scroll > .viewport, .list-view, .list-cell, .scroll-bar, .scroll-bar .track, .scroll-bar .increment-button, .scroll-bar .decrement-button {
+    -fx-background-color: transparent; -fx-background-insets: 0; -fx-padding: 0;
+}
+.scroll-bar .thumb { -fx-background-color: derive(-muted, 12%); -fx-background-radius: 6; }
+.folder-tile { -fx-pref-width: 166; -fx-min-height: 56; -fx-alignment: center-left; }
+.folder-icon { -fx-fill: #e9b963; }
+.folder-tile:drop-target, .folder-chip:drop-target, .folder-active:drop-target {
+    -fx-border-color: -accent; -fx-background-color: -selected;
+}
+.list-view:focused { -fx-border-color: -line; -fx-border-radius: 10; }
+.list-cell:filled { -fx-padding: 11 12; -fx-border-color: -line; -fx-border-width: 1 0 0 0; }
+.list-cell:filled:hover { -fx-background-color: -field; -fx-background-radius: 10; }
+.list-cell:filled:selected { -fx-background-color: -selected; -fx-background-radius: 10; }
+.filename { -fx-font-size: 15px; -fx-font-weight: bold; }
+.pdf, .image-type { -fx-alignment: center; -fx-min-width: 42; -fx-min-height: 44; -fx-font-size: 12px; -fx-font-weight: bold; -fx-background-radius: 10; }
+.pdf { -fx-background-color: -danger-bg; -fx-text-fill: -danger; }
+.image-type { -fx-background-color: -selected; -fx-text-fill: -accent; }
+.preview-pane, .preview-pane > .viewport { -fx-background-color: -field; -fx-background-insets: 0; -fx-background-radius: 10; }
+.vault-dialog, .vault-dialog > .header-panel { -fx-background-color: -panel; }
+.vault-dialog { -fx-padding: 15 18; }
+.vault-dialog > .header-panel .label { -fx-font-size: 18px; -fx-font-weight: bold; -fx-wrap-text: true; }
+.vault-dialog .button.danger { -fx-background-color: -danger-bg; -fx-text-fill: -danger; }
+.vault-dialog .button-bar { -fx-padding: 10 0 0 0; }
+.vault-dialog .date-picker { -fx-background-color: -field; -fx-background-radius: 10; -fx-padding: 0; }
+.vault-dialog .date-picker > .arrow-button { -fx-background-color: -selected; -fx-background-radius: 0 10 10 0; -fx-padding: 0 14; }
+.vault-dialog .date-picker > .arrow-button > .arrow { -fx-background-color: -accent; }
+.vault-dialog .combo-box .list-cell { -fx-padding: 10 12; }
+.vault-context-menu, .combo-box-popup .list-view {
+    -fx-background-color: -panel; -fx-background-radius: 12; -fx-border-radius: 12; -fx-border-color: -line;
+    -fx-padding: 6; -fx-effect: dropshadow(gaussian, rgba(0,0,0,.18), 14, .05, 0, 4);
+}
+.vault-context-menu .menu-item { -fx-padding: 8 14; -fx-background-radius: 7; }
+.vault-context-menu .menu-item .label { -fx-text-fill: -ink; }
+.vault-context-menu .menu-item.danger .label { -fx-text-fill: -danger; }
+.vault-context-menu .menu-item:focused, .combo-box-popup .list-cell:hover { -fx-background-color: -selected; }

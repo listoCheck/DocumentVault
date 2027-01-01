@@ -16,6 +16,56 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LocalOcrTest {
+    @Test fun `deskews a JPEG without moving word coordinates off the source`() {
+        val image = BufferedImage(1000, 760, BufferedImage.TYPE_INT_RGB)
+        val g = image.createGraphics()
+        try {
+            g.color = Color.WHITE
+            g.fillRect(0, 0, 1000, 760)
+            g.rotate(Math.toRadians(8.0), 500.0, 380.0)
+            g.font = Font("Arial", Font.PLAIN, 32)
+            g.color = Color.BLACK
+            g.drawString("Справка 123456", 110, 160)
+            g.drawString("Действует до 31.12.2030", 110, 280)
+            g.drawString("Дата выдачи 15.10.2025", 110, 400)
+            g.drawString("Номер документа 987654", 110, 520)
+        } finally { g.dispose() }
+        val bytes = ByteArrayOutputStream().also { ImageIO.write(image, "jpg", it) }.toByteArray()
+        val result = LocalOcr.recognizeDetailed("tilted.jpg", bytes)
+        assertTrue(result.text.contains("Действует до 31.12.2030"), result.text)
+        val words = result.layout!!.path("words")
+        assertEquals(result.text.split(Regex("\\s+")), words.map { it[0].asText() })
+        val first = words.first { it[0].asText().equals("Справка", true) }
+        // The first baseline is about 50 pixels higher at the left edge after rotation.
+        assertTrue(first[2].asDouble() < .14 && first[4].asDouble() > .14, first.toString())
+        assertTrue(words.all { w -> (1..4).all { w[it].asDouble() in 0.0..1.0 } })
+    }
+
+    @Test fun `does not invent words in blank noisy paper around real text`() {
+        val image = BufferedImage(1200, 900, BufferedImage.TYPE_INT_RGB)
+        val random = java.util.Random(42)
+        for (y in 0 until image.height) for (x in 0 until image.width) {
+            val shade = 248 + random.nextInt(8)
+            image.setRGB(x, y, Color(shade, shade, shade).rgb)
+        }
+        val g = image.createGraphics()
+        g.color = Color.BLACK; g.font = Font("Arial", Font.BOLD, 64)
+        g.drawString("DOCUMENT 2030", 80, 140)
+        repeat(60) { g.fillRect(30 + random.nextInt(1140), 350 + random.nextInt(500), 1, 1) }
+        g.dispose()
+        try {
+            val bytes = ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+            val result = LocalOcr.recognizeDetailed("noisy.png", bytes)
+            assertTrue(result.text.contains("DOCUMENT", true), result.text)
+            assertTrue(result.layout!!.path("words").all { it[2].asDouble() < 0.25 }, result.layout.toString())
+        } finally { image.flush() }
+        val blank = BufferedImage(800, 500, BufferedImage.TYPE_INT_RGB)
+        blank.createGraphics().apply { color = Color.WHITE; fillRect(0, 0, 800, 500); dispose() }
+        try {
+            val result = LocalOcr.recognizeDetailed("blank.png", ByteArrayOutputStream().also { ImageIO.write(blank, "png", it) }.toByteArray())
+            assertTrue(result.text.isBlank()); assertTrue(result.layout!!.path("words").isEmpty)
+        } finally { blank.flush() }
+    }
     @Test fun `blue stamp lettering is not added to recognized text`() {
         val image = BufferedImage(1200, 600, BufferedImage.TYPE_INT_RGB)
         image.createGraphics().also { g ->

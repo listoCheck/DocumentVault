@@ -42,10 +42,26 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private val folders = mutableMapOf<String, String>()
     private val savedFolders = sortedSetOf<String>()
     // null is the explicit all-documents view; the empty string is the root folder.
-    private var selectedFolder: String? = ""
-    private val folderBar = HBox(8.0)
-    private val folderCards = FlowPane(8.0, 8.0)
+    private var selectedFolder: String? = null
+    private val folderBar = VBox(4.0)
+    private val folderCards = HBox(10.0)
+    private val folderStrip = ScrollPane(folderCards)
+    private val emptyTitle = Label()
+    private val emptyHint = Label()
+    private val pageHeading = Label("Документы")
+    private lateinit var accessPane: StackPane
+    private lateinit var lockButton: Button
+    private val registration = VBox(7.0)
+    private val newRecovery = PasswordField()
+    private val confirmRecovery = PasswordField()
+    private val accessTitle = Label()
+    private val accessHint = Label()
+    private lateinit var submit: Button
+    private lateinit var changeMode: Button
     private val documentDragFormat = (javafx.scene.input.DataFormat.lookupMimeType("application/x-documentvault-document") ?: javafx.scene.input.DataFormat("application/x-documentvault-document"))
+    private var draggedDocument: String? = null
+    private var draggedAccount: String? = null
+    private var draggedGeneration = -1L
     private var activeOcrId: String? = null
     private val knownServerIds = mutableSetOf<String>()
     private var syncChecking = false
@@ -55,6 +71,12 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private val username = TextField()
     private val password = PasswordField()
     private val recoveryInput = PasswordField()
+    private val hello = WindowsHelloStore()
+    private lateinit var helloUnlock: Button
+    private lateinit var helloEnable: Button
+    private lateinit var helloDisable: Button
+    private var accessGeneration = 0L
+    private var sessionMonitor: WindowsSessionMonitor? = null
     private lateinit var authPane: VBox
     private lateinit var unlockPane: VBox
     private lateinit var openPane: VBox
@@ -70,65 +92,136 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     override fun start(stage: Stage) {
         this.stage = stage
         stage.title = "DocumentVault"
-        root = BorderPane().apply { styleClass.add("app"); padding = Insets(24.0, 28.0, 20.0, 28.0) }
-        val logo = Label("DV / ").apply { styleClass.add("logo") }
-        val brand = Label("DOCUMENT VAULT").apply { styleClass.add("brand") }
-        val caption = Label("PRIVATE SPACE").apply { styleClass.add("eyebrow") }
-        val spacer = Region(); HBox.setHgrow(spacer, Priority.ALWAYS)
+        root = BorderPane().apply { styleClass.add("app") }
+        val brand = Label("DocumentVault", VaultArtwork.brand()).apply { styleClass.add("brand"); graphicTextGap = 11.0 }
         themeButton = button("", false) { light = !light; prefs.putBoolean("lightTheme", light); applyTheme() }
-        val header = HBox(10.0, logo, brand, caption, spacer, themeButton).apply { alignment = Pos.CENTER_LEFT; padding = Insets(0.0, 0.0, 22.0, 0.0) }
-        root.top = header
-
-        username.promptText = "Ваш логин"; username.accessibleText = "Логин"
-        password.promptText = "Пароль входа"; password.accessibleText = "Пароль входа"; password.setOnAction { login() }
-        recoveryInput.promptText = "Пароль восстановления"; recoveryInput.accessibleText = "Пароль восстановления"; recoveryInput.setOnAction { unlock() }
-        authPane = VBox(10.0, eyebrow("01 / ВХОД"), label("Логин"), username, label("Пароль входа"), password,
-            button("Войти", true, ::login), button("Создать аккаунт", false, ::register))
-        unlockPane = VBox(10.0, eyebrow("02 / РАЗБЛОКИРОВКА"), label("Пароль восстановления"), recoveryInput,
-            button("Открыть хранилище", true, ::unlock), button("Выйти из аккаунта", false, ::logout))
-        openPane = VBox(10.0, eyebrow("ДОСТУП ОТКРЫТ"), label("Хранилище разблокировано"),
-            button("Заблокировать", false, ::lock), button("Выйти из аккаунта", false, ::logout))
-        val sidebar = VBox(10.0, authPane, unlockPane, openPane,
-            Region().apply { VBox.setVgrow(this, Priority.ALWAYS) }, Label("AES-256 / ЛОКАЛЬНОЕ ШИФРОВАНИЕ").apply { styleClass.add("tiny") }).apply {
-            styleClass.add("card"); prefWidth = 260.0; minWidth = 230.0
+        themeButton.styleClass.add("quiet")
+        lockButton = button("Заблокировать", false, ::lock).apply { graphic = VaultArtwork.icon("lock") }
+        root.top = HBox(12.0, brand, spring(), themeButton, lockButton).apply {
+            alignment = Pos.CENTER_LEFT; styleClass.add("app-bar")
         }
-        val title = Label("Документы").apply { styleClass.add("title") }
-        val subtitle = Label("Всё важное — в одном защищённом месте.").apply { styleClass.add("muted") }
-        search.promptText = "Поиск по названию и тексту"; search.accessibleText = "Поиск по документам"
+        username.promptText = "Ваш логин"; username.accessibleText = "Логин"
+        username.setOnAction { password.requestFocus() }
+        password.promptText = "Пароль входа"; password.accessibleText = "Пароль входа"
+        password.setOnAction { if (registration.isVisible) newRecovery.requestFocus() else login() }
+        recoveryInput.promptText = "Пароль восстановления"; recoveryInput.accessibleText = "Пароль восстановления"
+        recoveryInput.setOnAction { unlock() }
+        newRecovery.promptText = "Отдельный пароль от 12 символов"
+        newRecovery.accessibleText = "Новый пароль восстановления"
+        confirmRecovery.promptText = "Повторите пароль восстановления"
+        confirmRecovery.accessibleText = "Повтор пароля восстановления"
+        newRecovery.setOnAction { confirmRecovery.requestFocus() }
+        confirmRecovery.setOnAction { register() }
+        registration.children.addAll(label("Пароль восстановления"), newRecovery, confirmRecovery)
+        accessTitle.styleClass.add("title")
+        accessHint.styleClass.add("muted"); accessHint.isWrapText = true; accessHint.minHeight = Region.USE_PREF_SIZE
+        submit = button("Войти", true) { if (registration.isVisible) register() else login() }
+        changeMode = button("", false) { switchRegistration(!registration.isVisible) }.apply { styleClass.add("link") }
+        authPane = VBox(8.0, accessTitle, accessHint, label("Логин"), username, label("Пароль входа"),
+            password, registration, submit, changeMode)
+        VBox.setMargin(accessHint, Insets(0.0, 0.0, 10.0, 0.0))
+        VBox.setMargin(submit, Insets(8.0, 0.0, 0.0, 0.0))
+        switchRegistration(false)
+        helloUnlock = button("Открыть через Windows Hello", true, ::unlockHello)
+        helloEnable = button("Включить Windows Hello", false, ::enableHello)
+        helloDisable = button("Отключить Windows Hello", false, ::disableHello)
+        unlockPane = VBox(12.0, Label("Разблокировка").apply { styleClass.add("title") },
+            label("Для доступа к файлам нужен отдельный пароль восстановления.").apply { isWrapText = true },
+            helloUnlock, label("Пароль восстановления"), recoveryInput, button("Открыть хранилище", true, ::unlock),
+            button("Выйти из аккаунта", false, ::logout).apply { styleClass.add("link") })
+        val illustration = VBox(22.0, VaultArtwork.folder(),
+            Label("Личное хранилище").apply { styleClass.add("hero-title") },
+            Label("Файлы шифруются на устройстве.\nПоиск работает и по тексту на фото.").apply { styleClass.add("hero-copy") }
+        ).apply { alignment = Pos.CENTER; styleClass.add("hero"); prefWidth = 392.0; minWidth = 342.0 }
+        val formBox = VBox(authPane, unlockPane).apply { minHeight = Region.USE_PREF_SIZE; alignment = Pos.CENTER_LEFT; styleClass.add("forms") }
+        val forms = ScrollPane(formBox).apply {
+            isFitToWidth = true; isFitToHeight = true; hbarPolicy = ScrollPane.ScrollBarPolicy.NEVER
+            styleClass.add("folder-scroll"); prefWidth = 456.0; minWidth = 0.0; HBox.setHgrow(this, Priority.ALWAYS)
+        }
+        val access = HBox(illustration, forms).apply { styleClass.add("access"); maxWidth = 870.0; maxHeight = Region.USE_PREF_SIZE; prefHeightProperty().bind(javafx.beans.binding.Bindings.`when`(registration.visibleProperty()).then(560.0).otherwise(486.0)) }
+        accessPane = StackPane(access).apply { padding = Insets(12.0, 28.0, 12.0, 28.0) }
+
+        fun nav(text: String, icon: String, action: () -> Unit) = button(text, false, action).apply {
+            styleClass.add("nav"); graphic = VaultArtwork.icon(icon)
+        }
+        listOf(helloEnable, helloDisable).forEach {
+            it.styleClass.add("nav"); it.graphic = VaultArtwork.icon("key"); it.isWrapText = true
+        }
+        val folderNavigation = ScrollPane(folderBar).apply {
+            isFitToWidth = true; hbarPolicy = ScrollPane.ScrollBarPolicy.NEVER; styleClass.add("folder-scroll")
+            minHeight = 96.0; VBox.setVgrow(this, Priority.ALWAYS)
+        }
+        openPane = VBox(7.0, eyebrow("ХРАНИЛИЩЕ"), folderNavigation, Separator(), nav("Сроки", "date", ::showExpiries),
+            nav("Фоновые уведомления", "bell", ::installReminders), Separator(), helloEnable, helloDisable,
+            nav("Выйти из аккаунта", "exit", ::logout)).apply {
+            styleClass.add("sidebar"); prefWidth = 252.0; minWidth = 252.0; maxWidth = 252.0
+        }
+        pageHeading.styleClass.add("title"); pageHeading.minWidth = 0.0
+        search.promptText = "Поиск по названию и тексту во всех папках"; search.accessibleText = "Поиск по документам"
         search.textProperty().addListener { _, _, _ -> filter() }
+        search.setOnKeyPressed { if (it.code == javafx.scene.input.KeyCode.ESCAPE) search.clear() }
+        val reset = Button("×").apply {
+            styleClass.add("clear"); accessibleText = "Очистить поиск"; setOnAction { search.clear(); search.requestFocus() }
+            visibleProperty().bind(search.textProperty().isNotEmpty); managedProperty().bind(visibleProperty())
+        }
         HBox.setHgrow(search, Priority.ALWAYS)
-        val tools = HBox(8.0, search, button("Обновить", false, ::refresh), button("+ Добавить файл", true, ::upload)).apply { alignment = Pos.CENTER_LEFT }
-        list.placeholder = Label("Здесь появятся ваши документы.\nВойдите и разблокируйте хранилище.").apply { styleClass.add("muted"); alignment = Pos.CENTER }
+        val searchBar = HBox(10.0, VaultArtwork.icon("search"), search, reset).apply {
+            styleClass.add("search"); alignment = Pos.CENTER_LEFT; HBox.setHgrow(this, Priority.ALWAYS)
+            search.focusedProperty().addListener { _, _, f -> pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("active"), f) }
+        }
+        val tools = HBox(10.0, searchBar, button("Обновить", false, ::refresh).apply { graphic = VaultArtwork.icon("sync") })
+        val heading = HBox(12.0, pageHeading, spring(), button("+ Добавить файл", true, ::upload)).apply { alignment = Pos.CENTER_LEFT }
+        emptyTitle.styleClass.add("section-title"); emptyHint.styleClass.add("muted")
+        list.placeholder = VBox(8.0, VaultArtwork.icon("files"), emptyTitle, emptyHint).apply { alignment = Pos.CENTER }
+        list.setOnKeyPressed { if (it.code == javafx.scene.input.KeyCode.ENTER && !busy && list.selectionModel.selectedItem != null) preview() }
         list.setCellFactory {
             object : ListCell<String>() {
                 private val menu = ContextMenu().apply {
-                    styleClass.add("vault-context-menu"); scene.stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+                    vaultStyle()
                     fun item(title: String, action: () -> Unit) = MenuItem(title).apply { setOnAction { if (!isEmpty && !busy) { list.selectionModel.select(index); action() } } }
                     items.addAll(item("Открыть документ", ::preview), item("Просмотр с текстом OCR", ::previewWithOcr), SeparatorMenuItem(), item("Переименовать", ::renameDocument), item("Редактировать текст OCR", ::editOcr),
-                        item("Переместить в папку", ::chooseFolder), item("Изменить срок", ::editExpiry), item("Распознать заново", ::analyze), item("Сохранить файл", ::download), SeparatorMenuItem(), item("Удалить", ::confirmDelete))
+                        item("Переместить в папку", ::chooseFolder), item("Изменить срок", ::editExpiry), item("Распознать заново", ::analyze), item("Сохранить файл", ::download), item("Экспорт PDF / PNG / JPG", ::exportDocument), SeparatorMenuItem(), item("Удалить", ::confirmDelete).apply { styleClass.add("danger") })
                 }
                 init {
-                    setOnDragDetected { event -> if (!isEmpty && !busy && key != null) {
+                    setOnDragDetected { event -> if (!isEmpty && beginDocumentDrag(item)) {
                         list.selectionModel.select(index); val content = javafx.scene.input.ClipboardContent(); content[documentDragFormat] = item
                         startDragAndDrop(javafx.scene.input.TransferMode.MOVE).setContent(content); event.consume()
                     } }
+                    setOnDragDone { clearDocumentDrag() }
                     setOnContextMenuRequested { if (!isEmpty) list.selectionModel.select(index) }
                     setOnMouseClicked { event -> if (!isEmpty && event.button == javafx.scene.input.MouseButton.PRIMARY && event.clickCount == 2 && !busy) { list.selectionModel.select(index); preview() } }
                 }
                 override fun updateItem(item: String?, empty: Boolean) {
                     super.updateItem(item, empty)
-                    text = if (empty || item == null) null else (names[item] ?: item) + (dates[item]?.let { "     ·     до $it" } ?: "")
-                    contextMenu = if (empty || item == null) null else menu
-                    graphic = when {
-                        empty || item == null -> null
-                        item == activeOcrId -> ProgressIndicator().apply { prefWidth = 20.0; prefHeight = 20.0; accessibleText = "Распознавание документа" }
-                        else -> javafx.scene.shape.SVGPath().apply { content = "M4 1 H14 L20 7 V25 H4 Z M14 1 V7 H20 M8 13 H16 M8 17 H16 M8 21 H14"; styleClass.add("file-icon") }
+                    text = null; graphic = null; contextMenu = null; accessibleText = null
+                    if (empty || item == null) return
+                    val name = names[item] ?: item
+                    val pdf = name.endsWith(".pdf", true)
+                    accessibleText = name
+                    contextMenu = menu
+                    val symbol = if (item == activeOcrId) ProgressIndicator().apply {
+                        prefWidth = 34.0; prefHeight = 34.0; accessibleText = "Распознавание документа"
+                    } else Label(if (pdf) "PDF" else "IMG").apply { styleClass.add(if (pdf) "pdf" else "image-type") }
+                    val title = Label(name).apply { styleClass.add("filename"); tooltip = Tooltip(name); minWidth = 0.0 }
+                    val info = VBox(4.0, title, label(folders[item].orEmpty().ifEmpty { "Без папки" })).apply {
+                        minWidth = 0.0; HBox.setHgrow(this, Priority.ALWAYS)
+                    }
+                    val expiry = dates[item]
+                    val whenDue = label(expiry?.let { "До " + it.format(dateFormat) } ?: "Без срока").apply {
+                        if (expiry != null && !expiry.isAfter(LocalDate.now().plusDays(30))) styleClass.add("warning")
+                    }
+                    val more = Button("", VaultArtwork.icon("more")).apply {
+                        styleClass.add("quiet"); accessibleText = "Действия с файлом $name"; tooltip = Tooltip("Действия")
+                        setOnAction { if (!busy) { list.selectionModel.select(index); menu.show(this, javafx.geometry.Side.BOTTOM, 0.0, 2.0) } }
+                    }
+                    graphic = HBox(14.0, symbol, info, whenDue, more).apply {
+                        alignment = Pos.CENTER_LEFT; prefWidthProperty().bind(list.widthProperty().subtract(52.0))
                     }
                 }
             }
         }
         val emptyMenu = ContextMenu().apply {
-            styleClass.add("vault-context-menu"); scene.stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+            vaultStyle()
             items.add(MenuItem("Создать папку").apply { setOnAction { createFolderDialog() } })
         }
         list.addEventHandler(javafx.scene.input.ContextMenuEvent.CONTEXT_MENU_REQUESTED) { event ->
@@ -136,33 +229,92 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             while (node != null && node !== list) { if (node is ListCell<*> && !node.isEmpty) { fileCell = true; break }; node = node.parent }
             if (!fileCell && key != null && !busy) { emptyMenu.show(list, event.screenX, event.screenY); event.consume() }
         }
-        folderBar.alignment = Pos.CENTER_LEFT
-        val folderScroll = ScrollPane(folderBar).apply { isFitToHeight = true; hbarPolicy = ScrollPane.ScrollBarPolicy.AS_NEEDED; vbarPolicy = ScrollPane.ScrollBarPolicy.NEVER; styleClass.add("folder-scroll"); maxHeight = 56.0 }
-        renderFolders()
+        folderStrip.apply {
+            styleClass.add("folder-scroll"); isFitToHeight = true; vbarPolicy = ScrollPane.ScrollBarPolicy.NEVER
+            prefHeight = 78.0; minHeight = 72.0; maxHeight = 78.0
+            visibleProperty().bind(folderCards.visibleProperty()); managedProperty().bind(visibleProperty())
+        }
+        renderFolders(); filter()
         VBox.setVgrow(list, Priority.ALWAYS)
         count.styleClass.add("muted")
-        val documentHeader = HBox(eyebrow("МОИ ДОКУМЕНТЫ"), Region().apply { HBox.setHgrow(this, Priority.ALWAYS) }, count).apply { alignment = Pos.CENTER_LEFT }
-        val documentCard = VBox(10.0, documentHeader, folderCards, list).apply { styleClass.add("card"); VBox.setVgrow(this, Priority.ALWAYS) }
+        val docHeader = HBox(10.0, Label("Файлы").apply { styleClass.add("section-title") }, count, spring(),
+            label("Двойной щелчок открывает файл")).apply { alignment = Pos.CENTER_LEFT }
+        val card = VBox(10.0, docHeader, list).apply { styleClass.add("card"); VBox.setVgrow(this, Priority.ALWAYS); minHeight = 110.0 }
         val actions = FlowPane(8.0, 8.0).apply {
-            children.addAll(button("Сохранить файл", false, ::download), button("Распознать текст", false, ::analyze),
-                button("Сроки", false, ::showExpiries), button("Изменить срок", false, ::editExpiry), button("Фоновые уведомления", false, ::installReminders))
+            children.addAll(button("Открыть", false, ::preview), button("Сохранить файл", false, ::download),
+                button("Распознать текст", false, ::analyze), button("Изменить срок", false, ::editExpiry))
+            visibleProperty().bind(list.selectionModel.selectedItemProperty().isNotNull)
+            managedProperty().bind(visibleProperty())
         }
-        val main = VBox(12.0, eyebrow("ВАШЕ ПРОСТРАНСТВО / 01"), title, subtitle, tools, folderScroll, documentCard, actions).apply { HBox.setHgrow(this, Priority.ALWAYS) }
-        documentArea = main; updateAuthState()
-        root.center = HBox(20.0, sidebar, main).apply { HBox.setHgrow(main, Priority.ALWAYS) }
-        status.styleClass.add("status"); status.isWrapText = true; BorderPane.setMargin(status, Insets(16.0, 0.0, 0.0, 0.0)); root.bottom = status
-        stage.scene = Scene(root, 1160.0, 800.0).apply { stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm()) }
-        stage.minWidth = 900.0; stage.minHeight = 650.0; applyTheme(); stage.show()
+        documentArea = VBox(17.0, heading, tools, folderStrip, card, actions).apply {
+            padding = Insets(26.0, 30.0, 20.0, 30.0); minWidth = 0.0; HBox.setHgrow(this, Priority.ALWAYS)
+        }
+        root.center = StackPane(accessPane, HBox(openPane, documentArea).apply {
+            visibleProperty().bind(openPane.visibleProperty()); managedProperty().bind(visibleProperty())
+        })
+        updateAuthState()
+        status.styleClass.add("status"); status.isWrapText = true
+        root.bottom = HBox(10.0, status).apply { styleClass.add("statusbar"); alignment = Pos.CENTER_LEFT }
+        val screen = javafx.stage.Screen.getPrimary().visualBounds
+        stage.scene = Scene(root, minOf(1160.0, screen.width - 40), minOf(760.0, screen.height - 54)).apply {
+            stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+            accelerators[javafx.scene.input.KeyCombination.keyCombination("Shortcut+F")] = Runnable {
+                if (key != null) { search.requestFocus(); search.selectAll() }
+            }
+        }
+        stage.minWidth = 890.0; stage.minHeight = 640.0; applyTheme(); stage.show(); username.requestFocus()
         javafx.animation.Timeline(javafx.animation.KeyFrame(javafx.util.Duration.minutes(1.0), { notifyExpiries() })).apply { cycleCount = javafx.animation.Animation.INDEFINITE; play() }
         syncTimer = javafx.animation.Timeline(javafx.animation.KeyFrame(javafx.util.Duration.seconds(5.0), { checkForRemoteChanges() })).apply { cycleCount = javafx.animation.Animation.INDEFINITE; play() }
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            val monitor = WindowsSessionMonitor { Platform.runLater { if (stage.isShowing) lock() } }
+            try { monitor.start(); sessionMonitor = monitor }
+            catch (e: Exception) { monitor.close(); status.text = "Автоблокировка Windows недоступна. Блокируйте хранилище перед уходом." }
+        }
     }
-    override fun stop() { syncTimer?.stop(); previewWindows.toList().forEach { it.close() }; key?.fill(0); key = null; executor.shutdownNow() }
+    override fun stop() { accessGeneration++; sessionMonitor?.close(); syncTimer?.stop(); previewWindows.toList().forEach { it.close() }; key?.fill(0); key = null; executor.shutdownNow() }
+    private val dateFormat = java.time.format.DateTimeFormatter.ofPattern("dd.MM.uuuu")
+    private fun spring() = Region().apply { HBox.setHgrow(this, Priority.ALWAYS) }
+    private fun switchRegistration(create: Boolean) {
+        registration.isVisible = create; registration.isManaged = create
+        accessTitle.text = if (create) "Новый аккаунт" else "Вход в аккаунт"
+        accessHint.text = if (create) "Создайте два разных пароля. Сохраните пароль восстановления отдельно." else "Введите логин и пароль от DocumentVault."
+        username.promptText = if (create) "От 3 до 40 латинских символов" else "Ваш логин"
+        password.promptText = if (create) "Не менее 12 символов" else "Пароль входа"
+        password.clear(); newRecovery.clear(); confirmRecovery.clear()
+        submit.text = if (create) "Зарегистрироваться" else "Войти"
+        changeMode.text = if (create) "Уже есть аккаунт" else "Создать аккаунт"
+        status.text = if (create) "Пароль восстановления понадобится для доступа к документам." else "Файлы доступны только после разблокировки."
+        username.requestFocus()
+    }
     private fun updateAuthState() {
         fun visible(node: javafx.scene.Node, shown: Boolean) { node.isVisible = shown; node.isManaged = shown }
         visible(authPane, token == null); visible(unlockPane, token != null && key == null); visible(openPane, token != null && key != null)
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        val enrolled = identity?.let { hello.configured(it) } == true
+        visible(helloUnlock, windows && enrolled)
+        visible(helloEnable, windows)
+        helloEnable.text = if (enrolled) "Настроить Windows Hello заново" else "Включить Windows Hello"
+        visible(helloDisable, windows && enrolled)
+        visible(accessPane, key == null); visible(lockButton, key != null)
         documentArea.isDisable = key == null
     }
-    private fun applyTheme() { root.pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("light"), light); themeButton.text = if (light) "Тёмная тема" else "Светлая тема" }
+    private fun applyTheme() {
+        val state = javafx.css.PseudoClass.getPseudoClass("light")
+        root.pseudoClassStateChanged(state, light)
+        previewWindows.forEach { it.scene.root.pseudoClassStateChanged(state, light) }
+        themeButton.text = if (light) "Тёмная тема" else "Светлая тема"
+        themeButton.graphic = VaultArtwork.icon(if (light) "moon" else "sun")
+    }
+    private fun ContextMenu.vaultStyle() {
+        styleClass.add("vault-context-menu")
+        scene.stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+        setOnShown {
+            val menu = skin.node
+            menu.styleClass.removeAll("vault-menu-light", "vault-menu-dark")
+            menu.styleClass.add(if (light) "vault-menu-light" else "vault-menu-dark")
+            menu.applyCss()
+        }
+    }
     private fun label(value: String) = Label(value).apply { styleClass.add("muted") }
     private fun eyebrow(value: String) = Label(value).apply { styleClass.add("eyebrow") }
     private fun button(text: String, primary: Boolean, action: () -> Unit): Button = Button(text).apply {
@@ -170,26 +322,46 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         setOnAction { if (!busy) action() }; actionButtons.add(this)
     }
     private fun <T> themeDialog(dialog: Dialog<T>) {
-        dialog.dialogPane.styleClass.addAll("vault-dialog", if (light) "vault-dialog-light" else "vault-dialog-dark")
-        dialog.dialogPane.stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+        val pane = dialog.dialogPane
+        pane.styleClass.addAll("vault-dialog", if (light) "vault-dialog-light" else "vault-dialog-dark")
+        pane.stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm())
+        pane.minWidth = 420.0
+        dialog.graphic = null
+        dialog.setOnShowing {
+            val ok = pane.lookupButton(ButtonType.OK) as? Button
+            (pane.lookupButton(ButtonType.CANCEL) as? Button)?.text = "Отмена"
+            ok?.text = when (dialog.title) {
+                "Новая папка" -> "Создать"
+                "Переместить документ" -> "Переместить"
+                "Экспорт документа" -> "Экспортировать"
+                "Редактирование текста OCR", "Переименовать документ", "Срок документа" -> "Сохранить"
+                "Удалить документ?" -> "Удалить"
+                else -> "ОК"
+            }
+            if (dialog.title == "Удалить документ?") {
+                ok?.styleClass?.add("danger"); ok?.isDefaultButton = false
+                (pane.lookupButton(ButtonType.CANCEL) as? Button)?.isDefaultButton = true
+            }
+        }
     }
     private fun error(message: String) { Alert(Alert.AlertType.ERROR, message, ButtonType.OK).apply { initOwner(stage); headerText = "Операция не выполнена"; themeDialog(this) }.showAndWait() }
-    private fun askSecret(title: String): CharArray? {
-        val input = PasswordField(); val dialog = Dialog<String>().apply {
-            initOwner(stage); this.title = title; headerText = title; dialogPane.content = input; themeDialog(this)
-            dialogPane.buttonTypes.addAll(ButtonType.OK, ButtonType.CANCEL); setResultConverter { if (it == ButtonType.OK) input.text else null }
-        }
-        return dialog.showAndWait().orElse(null)?.toCharArray().also { input.clear() }
-    }
     private fun <T> task(message: String, work: () -> T, ocrId: String? = null, done: (T) -> Unit) {
         if (busy) return
+        val generation = accessGeneration
         busy = true; activeOcrId = ocrId; list.refresh(); actionButtons.forEach { it.isDisable = true }; status.text = message
         executor.execute {
             try {
                 val value = work()
-                Platform.runLater { busy = false; activeOcrId = null; list.refresh(); actionButtons.forEach { it.isDisable = false }; done(value) }
+                Platform.runLater {
+                    busy = false; activeOcrId = null; list.refresh(); actionButtons.forEach { it.isDisable = false }
+                    if (generation == accessGeneration && stage.isShowing) done(value)
+                    else {
+                        if (value is ByteArray) value.fill(0)
+                        if (value is Pair<*, *> && value.second is ByteArray) (value.second as ByteArray).fill(0)
+                    }
+                }
             } catch (e: Exception) {
-                Platform.runLater { busy = false; activeOcrId = null; list.refresh(); actionButtons.forEach { it.isDisable = false }; status.text = "Операция не выполнена."; error(when (e) {
+                Platform.runLater { busy = false; activeOcrId = null; list.refresh(); actionButtons.forEach { it.isDisable = false }; if (generation != accessGeneration || !stage.isShowing) return@runLater; status.text = "Операция не выполнена."; error(when (e) {
                     is ApiException -> if (e.status == 401) "Неверный пароль или сессия завершена." else e.message ?: "Ошибка сервера"
                     is javax.crypto.AEADBadTagException -> "Неверный пароль восстановления или данные повреждены."
                     else -> e.message ?: e.javaClass.simpleName
@@ -199,17 +371,33 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     }
     private fun login() {
         if (token != null) { error("Сначала выйдите из текущего аккаунта."); return }
-        val name = username.text.trim(); val pass = password.text; password.clear()
-        task("Выполняем вход…", { api.login(name, pass) }) { token = it; identity = server + "\u0000" + name.lowercase(java.util.Locale.ROOT); username.clear(); updateAuthState(); status.text = "Вход выполнен. Введите пароль восстановления."; recoveryInput.requestFocus() }
+        val name = username.text.trim(); val pass = password.text
+        if (name.isEmpty() || pass.isEmpty()) {
+            (if (name.isEmpty()) username else password).requestFocus()
+            status.text = "Введите логин и пароль входа."; return
+        }
+        password.clear()
+        task("Выполняем вход…", { api.login(name, pass) }) { token = it; identity = server + "\u0000" + name.lowercase(java.util.Locale.ROOT); username.clear(); updateAuthState(); status.text = if (hello.configured(identity!!)) "Вход выполнен. Откройте хранилище через Windows Hello или пароль восстановления." else "Вход выполнен. Введите пароль восстановления."; recoveryInput.requestFocus() }
     }
     private fun register() {
         val name = username.text.trim(); val pass = password.text
-        val recovery = askSecret("Создайте пароль восстановления") ?: return
-        if (recovery.size < 12 || recovery.contentEquals(pass.toCharArray())) { recovery.fill('\u0000'); error("Пароль восстановления должен содержать не менее 12 символов и отличаться от пароля входа."); return }
-        val repeat = askSecret("Повторите пароль восстановления") ?: run { recovery.fill('\u0000'); return }
-        val matches = recovery.contentEquals(repeat); repeat.fill('\u0000')
-        if (!matches) { recovery.fill('\u0000'); error("Пароли восстановления не совпадают."); return }
-        password.clear(); task("Создаём аккаунт…", { api.register(name, pass, recovery) }) { status.text = "Аккаунт создан. Войдите и разблокируйте хранилище." }
+        if (!name.matches(Regex("[a-zA-Z0-9_.-]{3,40}"))) {
+            username.requestFocus(); return error("Логин должен содержать от 3 до 40 латинских букв, цифр или знаков _ . -")
+        }
+        if (pass.length < 12 || pass.toByteArray().size > 72) {
+            password.requestFocus(); return error("Пароль входа должен содержать не менее 12 символов и занимать до 72 байт в UTF-8.")
+        }
+        if (newRecovery.text.length < 12 || newRecovery.text == pass) {
+            newRecovery.requestFocus(); return error("Пароль восстановления должен содержать не менее 12 символов и отличаться от пароля входа.")
+        }
+        if (newRecovery.text != confirmRecovery.text) {
+            confirmRecovery.requestFocus(); return error("Пароли восстановления не совпадают.")
+        }
+        val recovery = newRecovery.text.toCharArray()
+        password.clear(); newRecovery.clear(); confirmRecovery.clear()
+        task("Создаём аккаунт…", { try { api.register(name, pass, recovery) } finally { recovery.fill('\u0000') } }) {
+            switchRegistration(false); password.requestFocus(); status.text = "Аккаунт создан. Войдите и разблокируйте хранилище."
+        }
     }
     private fun unlock() {
         val current = token ?: return error("Сначала войдите в аккаунт.")
@@ -218,9 +406,38 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         task("Разблокируем хранилище…", { api.unlock(current, recovery) }) { key?.fill(0); key = it; updateAuthState(); status.text = "Хранилище разблокировано."; refresh() }
     }
     private fun lock() {
+        clearDocumentDrag()
+        accessGeneration++
+        javafx.stage.Window.getWindows().toList().filterIsInstance<Stage>().filter { it.owner === stage }.forEach { it.hide() }
         previewWindows.toList().forEach { it.close() }; recoveryInput.clear(); key?.fill(0); key = null
-        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownServerIds.clear(); selectedFolder = ""; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
+        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownServerIds.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
         updateAuthState(); status.text = "Хранилище заблокировано."
+    }
+    private fun enableHello() {
+        val account = identity ?: return
+        val secret = key?.copyOf() ?: return
+        val answer = Alert(Alert.AlertType.CONFIRMATION,
+            "На этом компьютере хранилище можно будет открывать отпечатком или PIN Windows Hello. Способ выбирается в системном окне Windows. Пароль восстановления сохраните для других устройств и восстановления доступа.", ButtonType.OK, ButtonType.CANCEL).apply {
+            initOwner(stage); headerText = "Включить Windows Hello?"; themeDialog(this)
+        }.showAndWait().orElse(ButtonType.CANCEL)
+        if (answer != ButtonType.OK) { secret.fill(0); return }
+        task("Подтвердите настройку в Windows Hello…", {
+            try { hello.enable(account, secret) } finally { secret.fill(0) }
+        }) { updateAuthState(); status.text = "Windows Hello включён. При следующей разблокировке пароль восстановления не потребуется." }
+    }
+    private fun unlockHello() {
+        val account = identity ?: return
+        val generation = accessGeneration
+        task("Подтвердите открытие хранилища в Windows Hello…", { hello.unlock(account) }) { opened ->
+            if (generation != accessGeneration || account != identity || !stage.isShowing) { opened.fill(0); return@task }
+            key?.fill(0); key = opened; updateAuthState(); status.text = "Хранилище открыто через Windows Hello."; refresh()
+        }
+    }
+    private fun disableHello() {
+        val account = identity ?: return
+        task("Отключаем Windows Hello…", { hello.disable(account) }) {
+            updateAuthState(); status.text = "Windows Hello отключён. Используйте пароль восстановления."
+        }
     }
     private fun logout() {
         val current = token ?: return
@@ -260,7 +477,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     }
     private fun checkForRemoteChanges() {
         val current = token ?: return
-        if (key == null || busy || syncChecking) return
+        if (key == null || busy || syncChecking || draggedDocument != null) return
         val known = knownServerIds.toSet(); syncChecking = true
         executor.execute {
             val changed = runCatching {
@@ -270,52 +487,93 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             }.getOrDefault(false)
             Platform.runLater {
                 syncChecking = false
-                if (changed && token == current && key != null && !busy) refresh()
+                if (changed && token == current && key != null && !busy && draggedDocument == null) refresh()
             }
         }
     }
     private val allIds = mutableListOf<String>()
     private fun filter() {
-        val q = search.text.trim(); folderCards.isVisible = (selectedFolder == null || selectedFolder == "") && q.isEmpty() && folderCards.children.isNotEmpty(); folderCards.isManaged = folderCards.isVisible; documents.setAll(allIds.filter { id -> (q.isNotEmpty() || selectedFolder == null || folders.getOrDefault(id, "") == selectedFolder) && (q.isEmpty() || OcrSearch.matches("${names[id] ?: id} ${texts[id] ?: ""}", q)) }); count.text = "Документов: ${documents.size}"
+        val q = search.text.trim()
+        folderCards.isVisible = selectedFolder.isNullOrEmpty() && q.isEmpty() && folderCards.children.isNotEmpty()
+        folderCards.isManaged = folderCards.isVisible
+        pageHeading.text = when {
+            q.isNotEmpty() -> "Результаты поиска"
+            selectedFolder == null -> "Все документы"
+            selectedFolder == "" -> "Без папки"
+            else -> selectedFolder
+        }
+        documents.setAll(allIds.filter { id ->
+            if (q.isEmpty()) selectedFolder == null || folders.getOrDefault(id, "") == selectedFolder
+            else OcrSearch.matches("${names[id] ?: id} ${texts[id] ?: ""}", q)
+        })
+        count.text = documents.size.toString()
+        emptyTitle.text = if (q.isNotEmpty()) "Ничего не найдено" else "Здесь пока нет файлов"
+        emptyHint.text = when {
+            q.isNotEmpty() -> "Попробуйте другой запрос или очистите поиск."
+            allIds.isEmpty() -> "Добавьте изображение или PDF до 15 МиБ."
+            else -> "Добавьте файл или переместите его из другой папки."
+        }
     }
     private fun renderFolders() {
         folderBar.children.clear(); folderCards.children.clear()
         fun configureDrop(target: Button, folder: String) {
+            val highlight = javafx.css.PseudoClass.getPseudoClass("drop-target")
+            target.tooltip = Tooltip("Перетащите сюда документ")
+            target.setOnDragEntered { event -> target.pseudoClassStateChanged(highlight, canDropDocument(event.dragboard.getContent(documentDragFormat) as? String, folder)) }
+            target.setOnDragExited { target.pseudoClassStateChanged(highlight, false) }
             target.setOnDragOver { event ->
                 val id = event.dragboard.getContent(documentDragFormat) as? String
-                if (!busy && key != null && id != null && id in allIds && event.gestureSource is ListCell<*>) event.acceptTransferModes(javafx.scene.input.TransferMode.MOVE)
+                if (canDropDocument(id, folder) && event.gestureSource is ListCell<*>) event.acceptTransferModes(javafx.scene.input.TransferMode.MOVE)
                 event.consume()
             }
             target.setOnDragDropped { event ->
                 val id = event.dragboard.getContent(documentDragFormat) as? String
-                val valid = !busy && key != null && id != null && id in allIds && event.gestureSource is ListCell<*>
-                if (valid) moveDocument(id!!, folder)
+                val valid = event.gestureSource is ListCell<*> && completeDocumentDrop(id, folder)
+                target.pseudoClassStateChanged(highlight, false)
                 event.isDropCompleted = valid; event.consume()
             }
         }
         fun chip(title: String, folder: String?, acceptFiles: Boolean) {
             val chip = Button(title).apply {
                 styleClass.add(if (selectedFolder == folder) "folder-active" else "folder-chip")
-                if (folder != null && folder.isNotEmpty()) graphic = folderIcon()
-                setOnAction { selectedFolder = folder; renderFolders(); filter() }
+                maxWidth = Double.MAX_VALUE
+                graphic = VaultArtwork.icon(if (folder == null) "files" else "folder")
+                accessibleText = title
+                setOnAction { selectedFolder = folder; search.clear(); renderFolders(); filter() }
             }
             if (acceptFiles) configureDrop(chip, folder.orEmpty())
             folderBar.children.add(chip)
         }
-        if (!selectedFolder.isNullOrEmpty()) chip("..", "", true)
-        chip("Все документы", null, false); chip("Корень", "", true)
+        chip("Все документы", null, false); chip("Без папки", "", true)
         (savedFolders + folders.values).filter(String::isNotBlank).distinct().sorted().forEach { name ->
             chip(name, name, true)
             val tile = Button(name).apply {
                 styleClass.add("folder-tile"); accessibleText = "Открыть папку $name"
                 graphic = folderIcon()
-                contentDisplay = ContentDisplay.TOP; graphicTextGap = 10.0
+                contentDisplay = ContentDisplay.LEFT; graphicTextGap = 10.0
                 setOnAction { selectedFolder = name; renderFolders(); filter() }
             }
             configureDrop(tile, name); folderCards.children.add(tile)
         }
         folderCards.isVisible = (selectedFolder == null || selectedFolder == "") && search.text.isNullOrBlank() && folderCards.children.isNotEmpty(); folderCards.isManaged = folderCards.isVisible
-        folderBar.children.add(Button("+ Папка").apply { styleClass.add("folder-chip"); setOnAction { if (!busy) createFolderDialog() } })
+        folderBar.children.add(0, Button("+ Папка").apply { maxWidth = Double.MAX_VALUE; styleClass.add("new-folder"); setOnAction { if (!busy) createFolderDialog() } })
+    }
+    private fun beginDocumentDrag(id: String?): Boolean {
+        if (id == null || id !in allIds || key == null || token == null || identity == null || busy) return false
+        draggedDocument = id; draggedAccount = identity; draggedGeneration = accessGeneration
+        return true
+    }
+    private fun canDropDocument(id: String?, folder: String): Boolean =
+        id != null && id == draggedDocument && id in allIds && draggedAccount == identity && draggedGeneration == accessGeneration &&
+            token != null && key != null && !busy && (folder.isEmpty() || folder in savedFolders || folder in folders.values) && folders.getOrDefault(id, "") != folder
+    private fun completeDocumentDrop(id: String?, folder: String): Boolean {
+        if (!canDropDocument(id, folder)) return false
+        clearDocumentDrag(); moveDocument(id!!, folder); return true
+    }
+    private fun clearDocumentDrag() {
+        draggedDocument = null; draggedAccount = null; draggedGeneration = -1L
+        val highlight = javafx.css.PseudoClass.getPseudoClass("drop-target")
+        (folderBar.children + folderCards.children).forEach { it.pseudoClassStateChanged(highlight, false) }
     }
     private fun folderIcon() = javafx.scene.shape.SVGPath().apply { content = "M2 5 C2 3.9 2.9 3 4 3 H14 L18 7 H34 C35.1 7 36 7.9 36 9 V25 C36 26.1 35.1 27 34 27 H4 C2.9 27 2 26.1 2 25 Z"; styleClass.add("folder-icon") }
     private fun createFolderDialog() {
@@ -387,6 +645,41 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                 try { Files.write(target.toPath(), file.second) } finally { file.second.fill(0) }
             } finally { secret.fill(0) }
         }) { status.text = "Файл сохранён: ${target.name}" }
+    }
+    private fun exportDocument() {
+        val current = token ?: return error("Сначала войдите в аккаунт."); val id = selected() ?: return
+        if (key == null) return error("Сначала разблокируйте хранилище.")
+        val format = ComboBox<DocumentExport.Format>().apply { items.addAll(DocumentExport.Format.entries); value = DocumentExport.Format.PDF }
+        val withOcr = CheckBox("С распознанным текстом поверх документа").apply { isSelected = true }
+        val page = Spinner<Int>(1, 20, 1)
+        page.disableProperty().bind(format.valueProperty().isEqualTo(DocumentExport.Format.PDF))
+        format.maxWidth = Double.MAX_VALUE
+        val dialog = Dialog<ButtonType>().apply {
+            initOwner(stage); title = "Экспорт документа"; headerText = "Выберите формат и содержимое"
+            dialogPane.content = VBox(10.0, label("Формат"), format, withOcr, label("Страница для PNG/JPG (PDF сохраняет все страницы)"), page)
+            dialogPane.buttonTypes.addAll(ButtonType.OK, ButtonType.CANCEL); themeDialog(this)
+        }
+        if (dialog.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return
+        val chosen = format.value; val ocr = withOcr.isSelected; val index = page.value
+        val target = FileChooser().apply {
+            title = "Экспорт ${chosen.name}"; initialFileName = DocumentExport.filename(names[id] ?: "document", chosen)
+            extensionFilters.add(FileChooser.ExtensionFilter(chosen.name, "*.${chosen.extension}"))
+        }.showSaveDialog(stage) ?: return
+        val secret = key?.copyOf() ?: return
+        task("Готовим экспорт ${chosen.name}…", {
+            try {
+                val plain = VaultCrypto.decrypt(secret, api.download(current, id), "document:$id".toByteArray())
+                val file = try { DocumentPayload.decode(plain) } finally { plain.fill(0) }
+                try {
+                    val positions = if (ocr) api.metadata(current, id)?.let { encrypted ->
+                        val metadata = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray())
+                        try { mapper.readTree(metadata).get("ocrLayout") } finally { metadata.fill(0) }
+                    } else null
+                    val bytes = DocumentExport.convert(file.first, file.second, chosen, ocr, positions, index)
+                    try { Files.write(target.toPath(), bytes) } finally { bytes.fill(0) }
+                } finally { file.second.fill(0) }
+            } finally { secret.fill(0) }
+        }) { status.text = "Экспорт сохранён: ${target.name}" }
     }
     private fun analyze() {
         val current = token ?: return error("Сначала войдите в аккаунт."); val id = selected() ?: return
@@ -461,8 +754,9 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private fun renderOcrPreview(bytes: ByteArray, layout: com.fasterxml.jackson.databind.JsonNode): PreviewPage {
         val source = LocalOcr.decodeImage(bytes); var oriented: java.awt.image.BufferedImage? = null; var overlay: java.awt.image.BufferedImage? = null
         try {
-            oriented = LocalOcr.orientImage(source, LocalOcr.readOrientation(bytes)); overlay = OcrImageOverlay.render(oriented, layout)
-            return PreviewPage(overlay.width, overlay.height, overlay.getRGB(0, 0, overlay.width, overlay.height, null, 0, overlay.width), 1)
+            oriented = LocalOcr.orientImage(source, LocalOcr.readOrientation(bytes))
+            val rendered = OcrImageOverlay.renderResult(oriented, layout); overlay = rendered.image
+            return PreviewPage(overlay.width, overlay.height, overlay.getRGB(0, 0, overlay.width, overlay.height, null, 0, overlay.width), 1, rendered.layout)
         } finally { overlay?.flush(); if (oriented !== source) oriented?.flush(); source.flush() }
     }
     private fun showPreview(name: String, contents: ByteArray, layout: com.fasterxml.jackson.databind.JsonNode?, recognizedText: String?, ocrId: String?) {
@@ -476,7 +770,12 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             highlights.children.clear()
             val width = image.boundsInLocal.width; val height = image.boundsInLocal.height
             selection?.selected(selectionStart, selectionEnd)?.forEach { word ->
-                highlights.children.add(javafx.scene.shape.Rectangle(word.left * width, word.top * height, (word.right - word.left) * width, (word.bottom - word.top) * height).apply { fill = javafx.scene.paint.Color.rgb(100, 150, 255, 0.38) })
+                val x = word.left * width; val y = word.top * height
+                val highlight = javafx.scene.shape.Rectangle(x, y, (word.right - word.left) * width, (word.bottom - word.top) * height)
+                highlight.fill = javafx.scene.paint.Color.rgb(100, 150, 255, 0.38)
+                if (word.rise != 0.0) highlight.transforms.add(javafx.scene.transform.Shear(0.0,
+                    word.rise * height / highlight.width, x + highlight.width / 2, y))
+                highlights.children.add(highlight)
             }
         }
         image.boundsInLocalProperty().addListener { _, _, _ -> drawSelection() }
@@ -486,7 +785,9 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         }
         val pageLabel = Label(""); val previous = Button("Назад"); val next = Button("Далее"); val smaller = Button("−"); val larger = Button("+"); val fit = Button("По ширине")
         val pageControls = HBox(8.0, previous, pageLabel, next).apply { alignment = Pos.CENTER }
-        val zoomControls = HBox(8.0, smaller, fit, larger, Label("Колесо — масштаб · ЛКМ — перемещение").apply { styleClass.add("muted") }).apply { alignment = Pos.CENTER }
+        val zoomControls = FlowPane(8.0, 6.0, smaller, fit, larger).apply { alignment = Pos.CENTER }
+        smaller.accessibleText = "Уменьшить"; larger.accessibleText = "Увеличить"
+        scroll.tooltip = Tooltip("Колесо меняет масштаб. Перетаскивайте страницу мышью.")
         var currentPage = 0; var totalPages = 1; var closed = false
         fun render() {
             if (closed || busy) return
@@ -497,7 +798,8 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                         val frame = javafx.scene.image.WritableImage(result.width, result.height)
                         frame.pixelWriter.setPixels(0, 0, result.width, result.height, javafx.scene.image.PixelFormat.getIntArgbInstance(), result.pixels, 0, result.width)
                         image.image = frame; totalPages = result.pageCount; pageLabel.text = "Страница ${index + 1} из $totalPages"
-                        if (layout == null) { selection = result.textLayer?.let(::OcrTextSelection); selectionStart = -1; selectionEnd = -1; drawSelection() }
+                        image.fitWidth = 720.0; scroll.hvalue = 0.0; scroll.vvalue = 0.0
+                        selection = result.textLayer?.let(::OcrTextSelection); selectionStart = -1; selectionEnd = -1; drawSelection()
                         previous.isDisable = index == 0; next.isDisable = index + 1 >= totalPages
                         pageControls.isVisible = totalPages > 1; pageControls.isManaged = totalPages > 1
                         status.text = "Документ открыт."
@@ -561,7 +863,8 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             zoomControls.children.add(copy)
             window.addEventHandler(javafx.scene.input.KeyEvent.KEY_PRESSED) { event -> if (event.isShortcutDown && event.code == javafx.scene.input.KeyCode.C) { copySelection(); event.consume() } }
         }
-        val content = VBox(10.0, display, zoomControls, pageControls).apply { padding = Insets(12.0); VBox.setVgrow(display, Priority.ALWAYS) }
+        val previewTitle = Label(name).apply { styleClass.add("section-title"); maxWidth = Double.MAX_VALUE; tooltip = Tooltip(name) }
+        val content = VBox(12.0, previewTitle, display, zoomControls, pageControls).apply { padding = Insets(18.0); VBox.setVgrow(display, Priority.ALWAYS) }
         content.styleClass.add("app"); content.pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("light"), light)
         listOf(previous, next, smaller, larger, fit).forEach { it.styleClass.add("secondary") }
         window.scene = Scene(content, 820.0, 760.0).apply { stylesheets.add(VaultFxApp::class.java.getResource("/vault-fx.css")!!.toExternalForm()) }; window.minWidth = 420.0; window.minHeight = 400.0
@@ -628,14 +931,60 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
 
     private fun showExpiries() {
         if (key == null) return error("Сначала разблокируйте хранилище.")
-        val message = dates.entries.sortedBy { it.value }.joinToString("\n") { "${it.value} — ${names[it.key] ?: it.key}" }.ifEmpty { "Сроки не найдены." }
-        Alert(Alert.AlertType.INFORMATION, message, ButtonType.OK).apply { initOwner(stage); title = "Сроки документов"; headerText = null; themeDialog(this) }.showAndWait()
+        val body = VBox(10.0)
+        if (dates.isEmpty()) body.children.add(label("У документов пока нет сроков действия."))
+        for ((id, date) in dates.entries.sortedBy { it.value }) {
+            val due = Label(date.format(dateFormat)).apply {
+                minWidth = Region.USE_PREF_SIZE
+                if (!date.isAfter(LocalDate.now().plusDays(30))) styleClass.add("warning")
+            }
+            body.children.add(HBox(16.0, due, Label(names[id] ?: id).apply { isWrapText = true }))
+        }
+        Dialog<ButtonType>().apply {
+            initOwner(stage); title = "Сроки документов"; headerText = "Сроки документов"
+            dialogPane.content = ScrollPane(body).apply { isFitToWidth = true; prefViewportWidth = 440.0; maxHeight = 360.0; styleClass.add("folder-scroll") }
+            dialogPane.buttonTypes.add(ButtonType.OK); themeDialog(this)
+        }.showAndWait()
     }
     private fun editExpiry() {
         val current = token ?: return error("Сначала войдите в аккаунт."); val id = selected() ?: return
+        val picker = DatePicker(dates[id]).apply {
+            promptText = "ДД.ММ.ГГГГ"
+            accessibleText = "Срок действия"
+            maxWidth = Double.MAX_VALUE
+            HBox.setHgrow(this, Priority.ALWAYS)
+        }
+        val strictDate = dateFormat.withResolverStyle(java.time.format.ResolverStyle.STRICT)
+        fun parseDate(text: String): LocalDate? {
+            val value = text.trim()
+            return if (value.isEmpty()) null else LocalDate.parse(value,
+                if ('.' in value) strictDate else java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+        }
+        picker.converter = object : javafx.util.StringConverter<LocalDate>() {
+            override fun toString(date: LocalDate?) = date?.format(dateFormat).orEmpty()
+            override fun fromString(text: String): LocalDate? = try { parseDate(text) }
+                catch (_: java.time.DateTimeException) { picker.value }
+        }
+        val clear = Button("Без срока").apply {
+            setOnAction { picker.value = null; picker.editor.clear() }
+        }
+        val hint = Label("Выберите дату в календаре или введите её вручную.").apply { styleClass.add("muted") }
+        val dialog = Dialog<ButtonType>().apply {
+            initOwner(stage); title = "Срок документа"; headerText = "Срок действия документа"
+            dialogPane.content = VBox(10.0, HBox(10.0, picker, clear).apply { alignment = Pos.CENTER_LEFT }, hint)
+            dialogPane.buttonTypes.addAll(ButtonType.OK, ButtonType.CANCEL)
+            themeDialog(this)
+        }
+        val save = dialog.dialogPane.lookupButton(ButtonType.OK)
+        picker.editor.textProperty().addListener { _, _, text ->
+            val valid = try { parseDate(text); true } catch (_: java.time.DateTimeException) { false }
+            save.isDisable = !valid
+            hint.text = if (valid) "Выберите дату в календаре или введите её вручную." else "Проверьте дату. Пример — 31.12.2030"
+            hint.styleClass.setAll("label", if (valid) "muted" else "warning")
+        }
+        if (dialog.showAndWait().orElse(null) != ButtonType.OK || token != current) return
+        val date = parseDate(picker.editor.text)
         val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище.")
-        val input = TextInputDialog(dates[id]?.toString() ?: "").apply { initOwner(stage); title = "Срок документа"; headerText = "Введите дату ГГГГ-ММ-ДД или оставьте пустым"; themeDialog(this) }.showAndWait().orElse(null) ?: run { secret.fill(0); return }
-        val date = if (input.isBlank()) null else try { LocalDate.parse(input.trim()) } catch (_: Exception) { secret.fill(0); return error("Неверный формат даты.") }
         val account = identity
         task("Сохраняем срок…", {
             try {

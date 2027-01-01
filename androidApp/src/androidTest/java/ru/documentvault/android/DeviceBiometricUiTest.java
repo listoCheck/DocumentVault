@@ -37,6 +37,8 @@ public final class DeviceBiometricUiTest {
                 ((EditText)DeviceUiTest.findByHint(view, "Ваш пароль восстановления")).setText(recovery);
                 DeviceUiTest.findByText(view, "Разблокировать").performClick();
             });
+            DeviceUiTest.waitFor(runner, activity, "Заблокировать");
+            runner.runOnMainSync(() -> activity.getWindow().getDecorView().findViewWithTag("account-menu").performClick());
             DeviceUiTest.waitFor(runner, activity, "Настроить биометрию");
             runner.runOnMainSync(() -> DeviceUiTest.findByText(activity.getWindow().getDecorView(), "Настроить биометрию").performClick());
             DeviceUiTest.waitFor(runner, activity, "Биометрия настроена для этого устройства.");

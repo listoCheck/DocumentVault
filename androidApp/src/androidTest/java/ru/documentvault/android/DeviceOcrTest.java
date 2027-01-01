@@ -22,6 +22,47 @@ import java.util.Locale;
 /** Synthetic input only: no personal documents are read or transmitted. */
 @RunWith(AndroidJUnit4.class)
 public final class DeviceOcrTest {
+    @Test public void deskewsPhotoAndMapsWordsBackToOriginal() throws Exception {
+        Bitmap image = Bitmap.createBitmap(1000, 760, Bitmap.Config.ARGB_8888);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try {
+            Canvas canvas = new Canvas(image);
+            canvas.drawColor(Color.WHITE);
+            canvas.rotate(8, 500, 380);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(Color.BLACK);
+            paint.setTextSize(32);
+            canvas.drawText("Справка 123456", 110, 160, paint);
+            canvas.drawText("Действует до 31.12.2030", 110, 280, paint);
+            canvas.drawText("Дата выдачи 15.10.2025", 110, 400, paint);
+            canvas.drawText("Номер документа 987654", 110, 520, paint);
+            assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 90, output));
+        } finally { image.recycle(); }
+        LocalOcr.ImageResult result = LocalOcr.recognizeImage(
+                InstrumentationRegistry.getInstrumentation().getTargetContext(), output.toByteArray(), false);
+        assertTrue(result.text, result.text.contains("31.12.2030"));
+        org.json.JSONArray first = result.layout.getJSONArray("words").getJSONArray(0);
+        assertTrue(first.toString(), first.getDouble(2) < .14 && first.getDouble(4) > .14);
+    }
+
+    @Test public void ignoresBlankNoisyPaperAroundActualText() throws Exception {
+        Bitmap image = Bitmap.createBitmap(1200, 900, Bitmap.Config.ARGB_8888);
+        java.util.Random random = new java.util.Random(42);
+        int[] pixels = new int[1200 * 900];
+        for (int i = 0; i < pixels.length; i++) { int shade = 248 + random.nextInt(8); pixels[i] = Color.rgb(shade, shade, shade); }
+        image.setPixels(pixels, 0, 1200, 0, 0, 1200, 900);
+        Canvas canvas = new Canvas(image); Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.BLACK); paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); paint.setTextSize(64);
+        canvas.drawText("DOCUMENT 2030", 80, 140, paint);
+        for (int i = 0; i < 60; i++) { int x = 30 + random.nextInt(1140), y = 350 + random.nextInt(500); canvas.drawRect(x, y, x + 1, y + 1, paint); }
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(); image.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+            LocalOcr.ImageResult result = LocalOcr.recognizeImage(InstrumentationRegistry.getInstrumentation().getTargetContext(), bytes.toByteArray(), false);
+            assertTrue(result.text, result.text.toUpperCase(Locale.ROOT).contains("DOCUMENT"));
+            org.json.JSONArray words = result.layout.getJSONArray("words");
+            for (int i = 0; i < words.length(); i++) assertTrue(words.toString(), words.getJSONArray(i).getDouble(2) < 0.25);
+        } finally { image.recycle(); }
+    }
     @Test public void skipsBlueStampTextButKeepsBlackDocumentText() throws Exception {
         Bitmap bitmap = Bitmap.createBitmap(1200, 600, Bitmap.Config.ARGB_8888); Canvas canvas = new Canvas(bitmap); canvas.drawColor(Color.WHITE);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG); paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD)); paint.setTextSize(72);

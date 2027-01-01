@@ -15,6 +15,7 @@ dependencies {
 }
 
 android {
+    sourceSets.getByName("main").java.srcDir("../shared/ocr")
     namespace = "ru.documentvault.android"
     compileSdk = 36
     defaultConfig {

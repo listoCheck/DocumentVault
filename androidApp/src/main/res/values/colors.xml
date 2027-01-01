@@ -1,0 +1,14 @@
+<resources>
+    <color name="vault_canvas">#F1F6F4</color>
+    <color name="vault_surface">#FFFFFF</color>
+    <color name="vault_field">#F4F8F7</color>
+    <color name="vault_line">#D8E4DF</color>
+    <color name="vault_ink">#172E29</color>
+    <color name="vault_muted">#536C65</color>
+    <color name="vault_accent">#10644F</color>
+    <color name="vault_on_accent">#FFFFFF</color>
+    <color name="vault_selected">#DCF3E9</color>
+    <color name="vault_danger">#AD342D</color>
+    <color name="vault_danger_bg">#FFF0ED</color>
+    <color name="vault_warning">#905600</color>
+</resources>
