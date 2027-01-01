@@ -12,6 +12,10 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
+import java.awt.image.DataBufferByte
+import java.awt.image.DataBufferInt
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
@@ -110,6 +114,12 @@ object LocalOcr {
         return output
     }
 
+    private data class Pass(val words: List<net.sourceforge.tess4j.Word>, val width: Int, val height: Int)
+    private val parallelSlot = Semaphore(1)
+    private fun canParallelize(page: BufferedImage) = Runtime.getRuntime().availableProcessors() >= 4 &&
+        Runtime.getRuntime().maxMemory() >= 384L * 1024 * 1024 && page.width * page.height <= LARGE_PAGE &&
+        !java.lang.Boolean.getBoolean("vault.ocr.serial")
+
     private fun recognizeRaster(oriented: BufferedImage, tesseract: PageOcr): Result {
         val initial = PhotoAnalysis(oriented.width, oriented.height, oriented.rows())
         val transform = PhotoTransform(oriented.width, oriented.height, initial.skewDegrees())
@@ -117,14 +127,17 @@ object LocalOcr {
         val found = PhotoWords()
         try {
             val analysis = if (page === oriented) initial else PhotoAnalysis(page.width, page.height, page.rows())
-            fun read(scan: BufferedImage, mode: Int, labels: Boolean = false) {
-                tesseract.setPageSegMode(mode)
+            fun read(scan: BufferedImage, mode: Int, engine: PageOcr = tesseract): Pass {
+                engine.setPageSegMode(mode)
                 // Tess4J copies the input raster twice. Use one byte per pixel on large pages.
                 val input = if (scan.width * scan.height > LARGE_PAGE && scan.type != BufferedImage.TYPE_BYTE_GRAY)
-                    grayCopy(scan) else scan
-                val candidates = try { tesseract.getWords(input, ITessAPI.TessPageIteratorLevel.RIL_WORD) }
-                    finally { if (input !== scan) input.flush() }
-                for (word in candidates) {
+                    grayCopy(scan, monochrome = scan !== page) else scan
+                return try {
+                    Pass(engine.getWords(input, ITessAPI.TessPageIteratorLevel.RIL_WORD), scan.width, scan.height)
+                } finally { if (input !== scan) input.flush() }
+            }
+            fun merge(scan: Pass, labels: Boolean = false) {
+                for (word in scan.words) {
                     val value = word.text?.trim() ?: continue
                     val raw = word.boundingBox ?: continue
                     val x = raw.x * page.width / scan.width
@@ -138,24 +151,51 @@ object LocalOcr {
                     if (found.full()) break
                 }
             }
-            fun processed(normalize: Boolean, labels: Boolean = false) {
+            fun <T> prepared(normalize: Boolean, labels: Boolean = false, action: (BufferedImage) -> T): T {
                 val processed = if (normalize) normalizeLighting(page, analysis, labels) else enhanceContrast(page)
                 val enlarged = enlargeForOcr(processed, if (labels && transform.angle != 0.0) 3000 else 2400)
                 try {
-                    read(enlarged, if (labels) ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT else ITessAPI.TessPageSegMode.PSM_AUTO, labels)
-                    if (!labels && !analysis.colorGraphics && normalize != analysis.uneven && !found.reliable(analysis))
-                        read(enlarged, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT)
+                    return action(enlarged)
                 } finally {
                     if (enlarged !== processed) enlarged.flush()
                     processed.flush()
                 }
             }
-            if (analysis.uneven) processed(normalize = true)
-            else read(page, ITessAPI.TessPageSegMode.PSM_AUTO)
-            if (!found.reliable(analysis)) {
-                processed(normalize = !analysis.uneven)
-                if (analysis.colorGraphics && !found.reliable(analysis)) processed(normalize = true, labels = true)
-                if (!analysis.colorGraphics && !found.reliable(analysis)) read(page, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT)
+            fun processed(normalize: Boolean, labels: Boolean = false, engine: PageOcr = tesseract) =
+                prepared(normalize, labels) {
+                    read(it, if (labels) ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT else ITessAPI.TessPageSegMode.PSM_AUTO, engine)
+                }
+            fun firstPass() = if (analysis.uneven) processed(normalize = true)
+                else read(page, ITessAPI.TessPageSegMode.PSM_AUTO)
+            if (analysis.uneven && analysis.colorGraphics && canParallelize(page) && parallelSlot.tryAcquire()) {
+                // Engines are independent. Only the caller merges candidates, always in page order.
+                try {
+                    Executors.newFixedThreadPool(2).use { pool ->
+                        fun submit(labels: Boolean) = pool.submit<Pass> {
+                            val worker = createTesseract()
+                            try { processed(normalize = labels, labels = labels, engine = worker) }
+                            finally { worker.release() }
+                        }
+                        val contrast = submit(false)
+                        val sparse = submit(true)
+                        merge(firstPass())
+                        if (!found.reliable(analysis)) {
+                            merge(contrast.get())
+                            if (!found.reliable(analysis)) merge(sparse.get(), true)
+                        }
+                    }
+                } finally { parallelSlot.release() }
+            } else {
+                merge(firstPass())
+                if (!found.reliable(analysis)) {
+                    prepared(normalize = !analysis.uneven) { scan ->
+                        merge(read(scan, ITessAPI.TessPageSegMode.PSM_AUTO))
+                        if (!analysis.colorGraphics && !found.reliable(analysis))
+                            merge(read(scan, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT))
+                    }
+                    if (analysis.colorGraphics && !found.reliable(analysis)) merge(processed(true, true), true)
+                    if (!analysis.colorGraphics && !found.reliable(analysis)) merge(read(page, ITessAPI.TessPageSegMode.PSM_SPARSE_TEXT))
+                }
             }
             if (analysis.colorGraphics && !found.full()) readChartLabels(page, tesseract, found)
         } finally {
@@ -230,8 +270,15 @@ object LocalOcr {
     }
     private const val LARGE_PAGE = 2_000_000
 
-    private fun grayCopy(source: BufferedImage): BufferedImage {
+    private fun grayCopy(source: BufferedImage, monochrome: Boolean): BufferedImage {
         val result = BufferedImage(source.width, source.height, BufferedImage.TYPE_BYTE_GRAY)
+        // Our bicubic enlargement creates a packed RGB raster with three identical channels.
+        if (monochrome && source.type == BufferedImage.TYPE_INT_RGB) {
+            val input = (source.raster.dataBuffer as DataBufferInt).data
+            val output = (result.raster.dataBuffer as DataBufferByte).data
+            for (i in output.indices) output[i] = input[i].toByte()
+            return result
+        }
         val row = IntArray(source.width)
         for (y in 0 until source.height) {
             source.getRGB(0, y, source.width, 1, row, 0, source.width)
@@ -262,32 +309,21 @@ object LocalOcr {
     internal fun enhanceContrast(source: BufferedImage): BufferedImage {
         val width = source.width
         val height = source.height
-        val pixels = IntArray(width)
-        val histogram = IntArray(256)
+        val pixels = ByteArray(width * height)
+        val row = IntArray(width)
         for (y in 0 until height) {
-            source.getRGB(0, y, width, 1, pixels, 0, width)
-            for (p in pixels) histogram[gray(p)]++
+            source.getRGB(0, y, width, 1, row, 0, width)
+            for (x in row.indices) pixels[y * width + x] = gray(row[x]).toByte()
         }
-        fun percentile(target: Int): Int {
-            var total = 0
-            for (i in histogram.indices) {
-                total += histogram[i]
-                if (total >= target) return i
-            }
-            return 255
-        }
-        val low = percentile((width * height / 100).coerceAtLeast(1))
-        val high = percentile((width * height * 99 / 100).coerceAtLeast(1))
-        val span = high - low
+        OpenCvPhoto.stretch(pixels, width)
         val result = grayTarget(source)
-        for (y in 0 until height) {
-            source.getRGB(0, y, width, 1, pixels, 0, width)
-            for (x in pixels.indices) {
-                val gray = gray(pixels[x])
-                val value = if (span < 25) gray else ((gray - low) * 255 / span).coerceIn(0, 255)
-                pixels[x] = -0x1000000 or (value * 0x010101)
+        if (result.type == BufferedImage.TYPE_BYTE_GRAY) {
+            result.raster.setDataElements(0, 0, width, height, pixels)
+        } else {
+            for (y in 0 until height) {
+                for (x in row.indices) row[x] = (pixels[y * width + x].toInt() and 255) * 0x010101
+                result.raster.setDataElements(0, y, width, 1, row)
             }
-            result.writeGray(y, pixels)
         }
         return result
     }
