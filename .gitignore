@@ -9,3 +9,13 @@ local.properties
 *.db
 *.db-*
 *.env
+*-local.log
+*-local-error.log
+
+# Graphify: keep shared graph outputs, exclude machine-local caches
+graphify-out/cache/
+graphify-out/.graphify*
+graphify-out/.vocab.txt
+graphify-out/.needs_update
+graphify-out/cost.json
+graphify-out/20??-??-??/
