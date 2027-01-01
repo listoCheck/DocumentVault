@@ -3,10 +3,8 @@ package ru.documentvault.desktop
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.jna.platform.win32.Crypt32Util
-import java.awt.Color
 import java.awt.SystemTray
 import java.awt.TrayIcon
-import java.awt.image.BufferedImage
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -79,9 +77,7 @@ class WindowsReminderStore(private val directory: Path = defaultDirectory()) {
 object ReminderRunner {
     @JvmStatic fun main(args: Array<String>) {
         if (!System.getProperty("os.name").startsWith("Windows") || !SystemTray.isSupported()) return
-        val image = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
-        val graphics = image.createGraphics(); graphics.color = Color(22, 97, 81); graphics.fillRoundRect(0, 0, 32, 32, 9, 9)
-        graphics.color = Color.WHITE; graphics.drawString("D", 11, 22); graphics.dispose()
+        val image = VaultIcon.awt(32)
         val tray = SystemTray.getSystemTray(); val icon = TrayIcon(image, "DocumentVault").apply { isImageAutoSize = true }
         try { tray.add(icon); if (WindowsReminderStore().claimDue(LocalDate.now())) { icon.displayMessage("DocumentVault", "Проверьте сроки документов", TrayIcon.MessageType.INFO); Thread.sleep(8000) } }
         finally { tray.remove(icon); image.flush() }

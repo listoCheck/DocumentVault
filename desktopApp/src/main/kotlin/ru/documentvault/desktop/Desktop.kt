@@ -151,6 +151,7 @@ class VaultWindow(private val themePrefs: java.util.prefs.Preferences = java.uti
     private lateinit var themeButton: JButton
 
     init {
+        iconImages = VaultIcon.sizes.map(VaultIcon::awt)
         defaultCloseOperation = EXIT_ON_CLOSE
         minimumSize = Dimension(900, 650)
         setSize(1160, 800)

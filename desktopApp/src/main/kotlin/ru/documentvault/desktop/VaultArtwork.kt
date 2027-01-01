@@ -2,7 +2,8 @@ package ru.documentvault.desktop
 
 import javafx.scene.Group
 import javafx.scene.Node
-import javafx.scene.layout.StackPane
+import javafx.scene.image.Image
+import javafx.scene.image.ImageView
 import javafx.scene.paint.Color
 import javafx.scene.shape.SVGPath
 import javafx.scene.shape.StrokeLineCap
@@ -15,12 +16,15 @@ internal object VaultArtwork {
         fill = Color.web(color)
     }
 
-    fun brand() = StackPane(
-        shape("M0 10 Q0 0 10 0 H28 Q38 0 38 10 V28 Q38 38 28 38 H10 Q0 38 0 28Z", "#146854"),
-        shape("M10 7 H22 L28 13 V31 H10 Z", "#f5fff9"),
-        shape("M22 7 V13 H28 Z M14 17 H24 V19 H14 Z M14 22 H21 V24 H14 Z", "#69baa1").apply { translateX = 2.0; translateY = -3.5 },
-        shape("M0 5 A5 5 0 1 0 10 5 A5 5 0 1 0 0 5", "#ffca72").apply { translateX = 8.0; translateY = 9.0 }
-    )
+    val icons by lazy {
+        VaultIcon.sizes.map { size -> Image(VaultIcon.resource(size).toExternalForm()) }
+    }
+
+    fun brand() = ImageView(icons.first { it.width == 96.0 }).apply {
+        fitWidth = 38.0
+        fitHeight = 38.0
+        isSmooth = true
+    }
 
     fun icon(kind: String): Node = SVGPath().apply {
         content = when (kind) {

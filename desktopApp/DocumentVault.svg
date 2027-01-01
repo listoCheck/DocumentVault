@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x2=".68" y2="1">
+      <stop stop-color="#23977d"/><stop offset=".54" stop-color="#106552"/><stop offset="1" stop-color="#063831"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".24" y2="1">
+      <stop stop-color="#fffef5"/><stop offset="1" stop-color="#d5f6e8"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".25" y2="1">
+      <stop stop-color="#fff1aa"/><stop offset=".48" stop-color="#ffce69"/><stop offset="1" stop-color="#f6a83b"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="57" fill="url(#tile)"/>
+  <rect x="6" y="6" width="244" height="244" rx="55" stroke="#96ffe2" stroke-opacity=".26" stroke-width="3" fill="none"/>
+  <path d="M56 185V62Q56 44 74 44H145L193 92V205H75Q56 205 56 185Z" fill="#002b25" opacity=".3" transform="translate(0 6)"/>
+  <path d="M53 184V58Q53 39 72 39H141L189 87V184Q189 203 170 203H72Q53 203 53 184Z" fill="url(#paper)"/>
+  <path d="M141 39V71Q141 87 157 87H189Z" fill="#82d8bd"/>
+  <path d="M80 85H111 M80 115H126 M80 145H101" fill="none" stroke="#218571" stroke-linecap="round" stroke-width="12"/>
+  <path d="M171 111L222 130V163C222 194 202 214 171 227C140 214 120 194 120 163V130Z" fill="#075044" stroke="#075044" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M171 111L222 130V163C222 194 202 214 171 227C140 214 120 194 120 163V130Z" fill="url(#gold)" stroke="#ffdf8a" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M171 112L221 131V163C221 193 201 213 171 226Z" fill="#f6972d" opacity=".2"/>
+  <path d="M163 167A15 15 0 1 1 179 167L183 190Q183 192 180 192H162Q159 192 159 190Z" fill="#084438"/>
+</svg>

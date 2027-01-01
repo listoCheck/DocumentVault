@@ -74,6 +74,17 @@ class FxDesktopTest {
         try {
             fx {
                 window = Stage(); app = VaultFxApp(address, prefs); app.start(window)
+                if (System.getProperty("os.name").startsWith("Windows")) {
+                    val hwnd = checkNotNull(HelloWindow.activate(window.title))
+                    val bytes = checkNotNull(HelloWindow.property(hwnd))
+                    assertEquals(com.sun.jna.Native.POINTER_SIZE, bytes.size)
+                    val value = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.nativeOrder())
+                    val address = if (bytes.size == 8) value.long else value.int.toLong() and 0xffffffffL
+                    assertEquals(com.sun.jna.Pointer.nativeValue(hwnd.pointer), address)
+                    assertEquals(null, HelloWindow.activate("missing-" + UUID.randomUUID()))
+                }
+                assertEquals(VaultIcon.sizes, window.icons.map { it.width.toInt() })
+                assertTrue(window.icons.all { !it.isError && it.height == it.width })
                 window.scene.root.applyCss(); window.scene.root.layout()
                 fun verifyErrorDialog() {
                     val failure = AtomicReference<Throwable>()
@@ -275,6 +286,7 @@ class FxDesktopTest {
             awaitStatus("Документ открыт")
             fx {
                 val preview = javafx.stage.Window.getWindows().filterIsInstance<Stage>().first { it !== window && it.title == "пример.pdf" }
+                assertEquals(window.icons, preview.icons)
                 val pageImage = preview.scene.root.lookupAll("*").filterIsInstance<javafx.scene.image.ImageView>().first { it.image != null }
                 val position = org.apache.pdfbox.Loader.loadPDF(pdf.toByteArray()).use { OcrTextSelection(PdfTextLayer.page(it, 0)).words.first() }
                 val x = (position.left + position.right) * pageImage.boundsInLocal.width / 2; val y = (position.top + position.bottom) * pageImage.boundsInLocal.height / 2

@@ -92,6 +92,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
 
     override fun start(stage: Stage) {
         this.stage = stage
+        stage.icons.setAll(VaultArtwork.icons)
         stage.title = "DocumentVault"
         root = BorderPane().apply { styleClass.add("app") }
         val brand = Label("DocumentVault", VaultArtwork.brand()).apply { styleClass.add("brand"); graphicTextGap = 11.0 }
@@ -355,6 +356,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         pane.minWidth = 420.0
         dialog.graphic = null
         dialog.setOnShowing {
+            (pane.scene?.window as? Stage)?.icons?.setAll(VaultArtwork.icons)
             val ok = pane.lookupButton(ButtonType.OK) as? Button
             (pane.lookupButton(ButtonType.CANCEL) as? Button)?.text = "Отмена"
             ok?.text = when (dialog.title) {
@@ -440,6 +442,13 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownRevisions.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
         updateAuthState(); status.text = "Хранилище заблокировано."
     }
+    private fun interactiveHello(): WindowsHelloStore {
+        stage.toFront()
+        stage.requestFocus()
+        val owner = HelloWindow.activate(stage.title)
+        return WindowsHelloStore(provider = PassportHelloProvider(owner = owner))
+    }
+
     private fun enableHello() {
         val account = identity ?: return
         val secret = key?.copyOf() ?: return
@@ -448,14 +457,16 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             initOwner(stage); headerText = "Включить Windows Hello?"; themeDialog(this)
         }.showAndWait().orElse(ButtonType.CANCEL)
         if (answer != ButtonType.OK) { secret.fill(0); return }
+        val interactive = interactiveHello()
         task("Подтвердите настройку в Windows Hello…", {
-            try { hello.enable(account, secret) } finally { secret.fill(0) }
+            try { interactive.enable(account, secret) } finally { secret.fill(0) }
         }) { updateAuthState(); status.text = "Windows Hello включён. При следующей разблокировке пароль восстановления не потребуется." }
     }
     private fun unlockHello() {
         val account = identity ?: return
         val generation = accessGeneration
-        task("Подтвердите открытие хранилища в Windows Hello…", { hello.unlock(account) }) { opened ->
+        val interactive = interactiveHello()
+        task("Подтвердите открытие хранилища в Windows Hello…", { interactive.unlock(account) }) { opened ->
             if (generation != accessGeneration || account != identity || !stage.isShowing) { opened.fill(0); return@task }
             key?.fill(0); key = opened; updateAuthState(); status.text = "Хранилище открыто через Windows Hello."; refresh()
         }
@@ -828,7 +839,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         } finally { overlay?.flush(); if (oriented !== source) oriented?.flush(); source.flush() }
     }
     private fun showPreview(name: String, contents: ByteArray, layout: com.fasterxml.jackson.databind.JsonNode?, recognizedText: String?, ocrId: String?) {
-        val window = Stage(); window.initOwner(stage); window.title = name; previewWindows.add(window)
+        val window = Stage(); window.initOwner(stage); window.icons.setAll(VaultArtwork.icons); window.title = name; previewWindows.add(window)
         val image = javafx.scene.image.ImageView().apply { isPreserveRatio = true; isSmooth = true; fitWidth = 720.0 }
         val highlights = javafx.scene.Group().apply { isMouseTransparent = true }
         val page = javafx.scene.Group(image, highlights)

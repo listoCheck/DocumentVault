@@ -8,6 +8,8 @@ import com.sun.jna.platform.win32.Advapi32
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.WinNT
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
 import com.sun.jna.win32.StdCallLibrary
@@ -28,8 +30,47 @@ internal interface HelloKeyProvider {
 }
 internal class HelloGestureRequired : IllegalStateException("Windows Hello требует подтверждения пользователя.")
 
+/** Capture the JavaFX owner on the UI thread, before dispatching to the crypto worker. */
+internal object HelloWindow {
+    private fun ours(window: HWND): Boolean {
+        val pid = IntByReference()
+        val user = User32.INSTANCE
+        return user.GetWindowThreadProcessId(window, pid) != 0 &&
+            pid.value == Kernel32.INSTANCE.GetCurrentProcessId() && user.IsWindowVisible(window)
+    }
+
+    fun activate(title: String): HWND? {
+        if (!System.getProperty("os.name").startsWith("Windows")) return null
+        val user = User32.INSTANCE
+        fun matches(hwnd: HWND): Boolean {
+            if (!ours(hwnd)) return false
+            val buffer = CharArray(title.length + 2)
+            return user.GetWindowText(hwnd, buffer, buffer.size) == title.length && Native.toString(buffer) == title
+        }
+        var owner = user.GetActiveWindow()?.takeIf(::matches)
+        // The confirmation dialog may just have closed, leaving no active HWND yet.
+        if (owner == null) user.EnumWindows({ hwnd, _ ->
+            if (matches(hwnd)) owner = hwnd
+            owner == null
+        }, null)
+        return owner?.also { user.SetForegroundWindow(it) }
+    }
+
+    fun property(window: HWND): ByteArray? {
+        if (!ours(window)) return null
+        val address = Pointer.nativeValue(window.pointer)
+        // NCRYPT_WINDOW_HANDLE_PROPERTY takes a pointer-sized HWND, not a DWORD.
+        return ByteBuffer.allocate(Native.POINTER_SIZE).order(ByteOrder.nativeOrder()).apply {
+            if (Native.POINTER_SIZE == 8) putLong(address) else putInt(address.toInt())
+        }.array()
+    }
+}
+
 /** No DPAPI fallback: only Passport KSP can use the non-exportable private key. */
-internal class PassportHelloProvider(private val prompt: String = "DocumentVault — открыть хранилище") : HelloKeyProvider {
+internal class PassportHelloProvider(
+    private val prompt: String = "DocumentVault — открыть хранилище",
+    private val owner: HWND? = null
+) : HelloKeyProvider {
     private interface Cng : StdCallLibrary {
         fun NCryptOpenStorageProvider(result: PointerByReference, name: WString, flags: Int): Int
         fun NCryptCreatePersistedKey(provider: Pointer, result: PointerByReference, algorithm: WString, name: WString, spec: Int, flags: Int): Int
@@ -65,6 +106,12 @@ internal class PassportHelloProvider(private val prompt: String = "DocumentVault
         check(cng.NCryptOpenStorageProvider(handle, WString(PROVIDER), 0))
         return try { block(handle.value) } finally { cng.NCryptFreeObject(handle.value) }
     }
+    private fun attachOwner(key: Pointer) {
+        val bytes = owner?.let(HelloWindow::property) ?: return
+        val result = cng.NCryptSetProperty(key, WString("HWND Handle"), bytes, bytes.size, 0)
+        // Older providers may not support a parent. Keep their normal system prompt.
+        if (result != 0x80090029.toInt()) check(result)
+    }
     private fun setInt(key: Pointer, property: String, value: Int) {
         val bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
         check(cng.NCryptSetProperty(key, WString(property), bytes, bytes.size, 0))
@@ -93,6 +140,7 @@ internal class PassportHelloProvider(private val prompt: String = "DocumentVault
         check(cng.NCryptCreatePersistedKey(provider, handle, WString("RSA"), WString(alias), 0, 0))
         var finalized = false
         try {
+            attachOwner(handle.value)
             setInt(handle.value, "Length", 2048)
             setInt(handle.value, "Key Usage", 1)
             setInt(handle.value, "NgcCacheType", 1)
@@ -113,6 +161,7 @@ internal class PassportHelloProvider(private val prompt: String = "DocumentVault
         } finally { output.fill(0) }
     }
     override fun decrypt(alias: String, ciphertext: ByteArray, silent: Boolean): ByteArray = key(alias, allowUi = !silent) { key ->
+        if (!silent) attachOwner(key)
         setInt(key, "PinCacheIsGestureRequired", 1)
         val context = prompt.toByteArray(Charsets.UTF_16LE) + byteArrayOf(0, 0)
         check(cng.NCryptSetProperty(key, WString("Use Context"), context, context.size, 0))
