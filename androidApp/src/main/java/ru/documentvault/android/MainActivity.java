@@ -1,6 +1,7 @@
 package ru.documentvault.android;
 
 import ru.documentvault.sync.DocumentOrder;
+import ru.documentvault.sync.DocumentFilter;
 import ru.documentvault.sync.IdleLock;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -92,6 +93,7 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> documentFolders = new java.util.HashMap<>();
     private final java.util.Set<String> savedFolders = new java.util.TreeSet<>();
     private String selectedFolder = null;
+    private DocumentFilter fileFilter = DocumentFilter.ALL;
     private DocumentOrder sortOrder = DocumentOrder.NEWEST;
     private final IdleLock idle = new IdleLock();
     private boolean choosingFiles;
@@ -297,7 +299,17 @@ public final class MainActivity extends FragmentActivity {
         });
         LinearLayout ordering = new LinearLayout(this);
         ordering.setGravity(Gravity.CENTER_VERTICAL);
-        ordering.addView(label("Поиск во всех папках", 12, muted(), false), new LinearLayout.LayoutParams(0, -2, 1));
+        Button filters = new Button(this); styleCompactButton(filters);
+        filters.setText(fileFilter + " ▾");
+        filters.setOnClickListener(v -> {
+            DocumentFilter[] modes = DocumentFilter.values();
+            String[] labels = new String[modes.length];
+            for (int i = 0; i < modes.length; i++) labels[i] = modes[i].toString();
+            privateDialog().setTitle("Фильтр документов").setSingleChoiceItems(labels, fileFilter.ordinal(), (dialog, index) -> {
+                fileFilter = modes[index]; filters.setText(fileFilter + " ▾"); dialog.dismiss(); renderDocuments();
+            }).show();
+        });
+        ordering.addView(filters, new LinearLayout.LayoutParams(0, -2, 1));
         Button order = new Button(this); styleCompactButton(order);
         order.setText(sortOrder.toString() + " ▾");
         order.setOnClickListener(v -> {
@@ -502,9 +514,11 @@ public final class MainActivity extends FragmentActivity {
         sectionTitle.setText(!query.isEmpty() ? "Результаты поиска" : selectedFolder == null ? "Мои документы" :
                 selectedFolder.isEmpty() ? "Без папки" : selectedFolder);
         java.util.List<Integer> visible = new java.util.ArrayList<>();
+        java.time.LocalDate today = java.time.LocalDate.now();
         for (int i = 0; i < documentIds.length; i++) {
             String id = documentIds[i];
             String name = i < documentNames.length ? documentNames[i] : id;
+            if (!fileFilter.matches(documentExpiry.get(id), documentText.get(id), today)) continue;
             if (query.isEmpty() ? selectedFolder == null || selectedFolder.equals(documentFolders.getOrDefault(id, ""))
                     : OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) visible.add(i);
         }
@@ -525,6 +539,11 @@ public final class MainActivity extends FragmentActivity {
         batchMove.setEnabled(!checkedFiles.isEmpty()); batchDelete.setEnabled(!checkedFiles.isEmpty());
         updateBackAction();
         documentCount.setText(String.valueOf(matches));
+        if (matches == 0 && fileFilter != DocumentFilter.ALL) {
+            LinearLayout empty = card();
+            empty.addView(label("Ничего не найдено. Выберите «Все файлы», чтобы сбросить фильтр.", 14, muted(), false));
+            documentList.addView(empty); return;
+        }
         if (matches == 0 && !query.isEmpty()) {
             LinearLayout empty = card(); TextView hint = label("Ничего не найдено. Попробуйте другой запрос.", 14, muted(), false); hint.setGravity(Gravity.CENTER); empty.addView(hint); documentList.addView(empty); return;
         }

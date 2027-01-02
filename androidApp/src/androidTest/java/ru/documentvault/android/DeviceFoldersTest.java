@@ -70,6 +70,33 @@ public final class DeviceFoldersTest {
             DeviceUiTest.waitFor(runner, activity, "Пример.png");
             DeviceUiTest.waitFor(runner, activity, "Пустая");
             waitIdle(runner, activity);
+            java.lang.reflect.Field dialogs = MainActivity.class.getDeclaredField("vaultDialogs");
+            dialogs.setAccessible(true);
+            for (String target : new String[]{"Без текста", "Все файлы"}) {
+                boolean reset = target.equals("Все файлы");
+                runner.runOnMainSync(() -> DeviceUiTest.findByText(activity.getWindow().getDecorView(),
+                        reset ? "Без текста ▾" : "Все файлы ▾").performClick());
+                runner.waitForIdleSync();
+                runner.runOnMainSync(() -> {
+                    try {
+                        for (Object value : new java.util.ArrayList<>((java.util.Set<?>)dialogs.get(activity))) {
+                            AlertDialog dialog = (AlertDialog)value;
+                            if (!dialog.isShowing() || dialog.getListView() == null) continue;
+                            android.widget.ListView list = dialog.getListView();
+                            for (int j = 0; j < list.getCount(); j++) {
+                                if (target.equals(list.getItemAtPosition(j))) {
+                                    list.performItemClick(list.getChildAt(j), j, j);
+                                    return;
+                                }
+                            }
+                        }
+                        throw new AssertionError(target);
+                    } catch (IllegalAccessException e) { throw new AssertionError(e); }
+                });
+                runner.waitForIdleSync();
+                runner.runOnMainSync(() -> assertTrue(reset == (DeviceUiTest.findByText(
+                        activity.getWindow().getDecorView(), "Пример.png") != null)));
+            }
             api.moveToTrash(token, id);
             runner.runOnMainSync(() -> DeviceUiTest.findByText(activity.getWindow().getDecorView(), "Корзина").performClick());
             waitIdle(runner, activity);

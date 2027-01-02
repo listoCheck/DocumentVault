@@ -3,6 +3,7 @@ package ru.documentvault.desktop
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import ru.documentvault.sync.DocumentOrder
+import ru.documentvault.sync.DocumentFilter
 import ru.documentvault.sync.IdleLock
 import javafx.application.Application
 import javafx.application.Platform
@@ -68,6 +69,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private var activeOcrId: String? = null
     private val knownRevisions = mutableMapOf<String, String>()
     private var syncChecking = false
+    private var fileFilter = DocumentFilter.ALL
     private var sortOrder = DocumentOrder.NEWEST
     private val idle = IdleLock()
     private fun nowMs() = System.nanoTime() / 1_000_000L
@@ -271,8 +273,17 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                 })
             }
         }
+        val filters = MenuButton(fileFilter.toString()).apply filterButton@{
+            styleClass.add("secondary")
+            accessibleText = "Фильтр документов"
+            DocumentFilter.values().forEach { mode ->
+                items.add(MenuItem(mode.toString()).apply {
+                    setOnAction { fileFilter = mode; this@filterButton.text = mode.toString(); filter() }
+                })
+            }
+        }
         val docHeader = HBox(10.0, Label("Файлы").apply { styleClass.add("section-title") }, count, spring(),
-            label("Ctrl / Shift — выбор"), sort).apply { alignment = Pos.CENTER_LEFT }
+            filters, sort).apply { alignment = Pos.CENTER_LEFT }
         val card = VBox(10.0, docHeader, list).apply { styleClass.add("card"); VBox.setVgrow(this, Priority.ALWAYS); minHeight = 110.0 }
         val actions = FlowPane(8.0, 8.0).apply {
             children.addAll(button("Открыть", false, ::preview), button("Сохранить файл", false, ::download),
@@ -594,13 +605,16 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             else -> selectedFolder
         }
         list.selectionModel.clearSelection()
+        val today = LocalDate.now()
         documents.setAll(allIds.filter { id ->
+            if (!fileFilter.matches(dates[id]?.toString(), texts[id], today)) return@filter false
             if (q.isEmpty()) selectedFolder == null || folders.getOrDefault(id, "") == selectedFolder
             else OcrSearch.matches("${names[id] ?: id} ${texts[id] ?: ""}", q)
         }.sortedWith(sortOrder.comparator<String>({ names[it] ?: it }, { dates[it]?.toString() })))
         count.text = documents.size.toString()
-        emptyTitle.text = if (q.isNotEmpty()) "Ничего не найдено" else "Здесь пока нет файлов"
+        emptyTitle.text = if (q.isNotEmpty() || fileFilter != DocumentFilter.ALL) "Ничего не найдено" else "Здесь пока нет файлов"
         emptyHint.text = when {
+            fileFilter != DocumentFilter.ALL -> "Выберите «Все файлы», чтобы сбросить фильтр."
             q.isNotEmpty() -> "Попробуйте другой запрос или очистите поиск."
             allIds.isEmpty() -> "Добавьте изображение или PDF до 15 МиБ."
             else -> "Добавьте файл или переместите его из другой папки."
@@ -807,7 +821,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                 Triple(text, expiry, reminderOk)
             } finally { secret.fill(0) }
         }, id) { (text, expiry, reminderOk) ->
-            texts[id] = text; if (expiry == null) dates.remove(id) else dates[id] = expiry; list.refresh()
+            texts[id] = text; if (expiry == null) dates.remove(id) else dates[id] = expiry; filter(); list.refresh()
             status.text = if (!reminderOk) "Текст сохранён, но напоминание не обновлено." else if (expiry == null) "Текст сохранён. Срок не найден." else "Текст сохранён. Срок: $expiry. Проверьте дату в документе."
         }
     }
