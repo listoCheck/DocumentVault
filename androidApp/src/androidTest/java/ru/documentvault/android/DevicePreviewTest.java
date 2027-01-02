@@ -37,12 +37,33 @@ public final class DevicePreviewTest {
             finally { bitmap.recycle(); }
         });
     }
+    @Test public void thumbnailRespectsCameraOrientation() throws Exception {
+        android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        java.io.File file = java.io.File.createTempFile("orientation", ".jpg", context.getCacheDir());
+        try {
+            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(320, 160, android.graphics.Bitmap.Config.ARGB_8888);
+            try (java.io.FileOutputStream stream = new java.io.FileOutputStream(file)) {
+                assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, stream));
+            } finally { image.recycle(); }
+            android.media.ExifInterface exif = new android.media.ExifInterface(file.getPath());
+            exif.setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "6");
+            exif.saveAttributes();
+            android.graphics.Bitmap thumb = DocumentThumbnail.decode(DocumentThumbnail.create("camera.jpg",
+                    java.nio.file.Files.readAllBytes(file.toPath())));
+            assertNotNull(thumb); assertEquals(112, thumb.getHeight()); assertEquals(56, thumb.getWidth());
+            thumb.recycle();
+        } finally { file.delete(); }
+    }
+
     @Test public void pdfPagesAndTemporaryFileAreHandled() throws Exception {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         Activity activity = runner.startActivitySync(new Intent(runner.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
         PdfDocument pdf = new PdfDocument();
         for (int i = 0; i < 2; i++) { PdfDocument.Page page = pdf.startPage(new PdfDocument.PageInfo.Builder(300, 400, i + 1).create()); page.getCanvas().drawColor(android.graphics.Color.WHITE); pdf.finishPage(page); }
         ByteArrayOutputStream output = new ByteArrayOutputStream(); pdf.writeTo(output); pdf.close();
+        PdfTextLayer.init(activity);
+        android.graphics.Bitmap thumb = DocumentThumbnail.decode(DocumentThumbnail.create("test.pdf", output.toByteArray()));
+        assertNotNull(thumb); assertEquals(112, thumb.getHeight()); thumb.recycle();
         Class<?> dataClass = Class.forName("ru.documentvault.android.MainActivity$FileData");
         java.lang.reflect.Constructor<?> constructor = dataClass.getDeclaredConstructor(String.class, byte[].class); constructor.setAccessible(true);
         Object data = constructor.newInstance("test.pdf", output.toByteArray());

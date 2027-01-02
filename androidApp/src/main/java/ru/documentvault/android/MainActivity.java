@@ -2,6 +2,7 @@ package ru.documentvault.android;
 
 import ru.documentvault.sync.DocumentOrder;
 import ru.documentvault.sync.DocumentFilter;
+import ru.documentvault.sync.UploadBatch;
 import ru.documentvault.sync.IdleLock;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -92,6 +93,8 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> documentFolders = new java.util.HashMap<>();
     private final java.util.Set<String> savedFolders = new java.util.TreeSet<>();
     private String selectedFolder = null;
+    private final java.util.Set<String> favorites = new java.util.HashSet<>();
+    private final java.util.Map<String, android.graphics.Bitmap> thumbnails = new java.util.HashMap<>();
     private DocumentFilter fileFilter = DocumentFilter.ALL;
     private DocumentOrder sortOrder = DocumentOrder.NEWEST;
     private final IdleLock idle = new IdleLock();
@@ -515,7 +518,7 @@ public final class MainActivity extends FragmentActivity {
         for (int i = 0; i < documentIds.length; i++) {
             String id = documentIds[i];
             String name = i < documentNames.length ? documentNames[i] : id;
-            if (!fileFilter.matches(documentExpiry.get(id), documentText.get(id), today)) continue;
+            if (!fileFilter.matches(documentExpiry.get(id), documentText.get(id), today, favorites.contains(id))) continue;
             if (query.isEmpty() ? selectedFolder == null || selectedFolder.equals(documentFolders.getOrDefault(id, ""))
                     : OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) visible.add(i);
         }
@@ -563,7 +566,12 @@ public final class MainActivity extends FragmentActivity {
                 row.addView(check, new LinearLayout.LayoutParams(dp(46), dp(48)));
                 if (checkedFiles.contains(id)) row.setBackground(pressable(color(R.color.vault_selected), 15));
             } else if (id.equals(activeOcrId)) { android.widget.ProgressBar progress = new android.widget.ProgressBar(this); progress.setIndeterminate(true); progress.setContentDescription("Распознавание документа"); row.addView(progress, new LinearLayout.LayoutParams(dp(46), dp(46))); }
-            else {
+            else if (thumbnails.containsKey(id)) {
+                android.widget.ImageView image = new android.widget.ImageView(this);
+                image.setImageBitmap(thumbnails.get(id)); image.setContentDescription("Выбрать " + name);
+                image.setOnClickListener(v -> toggleFile(id));
+                row.addView(image, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            } else {
                 boolean pdf = type.equals("PDF");
                 TextView icon = label(type, 12, color(pdf ? R.color.vault_danger : R.color.vault_accent), true);
                 icon.setGravity(Gravity.CENTER);
@@ -587,6 +595,23 @@ public final class MainActivity extends FragmentActivity {
             }
             detail.addView(meta);
             row.addView(detail, new LinearLayout.LayoutParams(0, -2, 1));
+            if (!choosingFiles) {
+                boolean marked = favorites.contains(id);
+                Button star = new Button(this); styleCompactButton(star);
+                star.setPadding(0,0,0,0); star.setText(marked ? "★" : "☆"); star.setTextSize(23);
+                star.setTextColor(marked ? color(R.color.vault_accent) : muted());
+                star.setBackground(pressable(Color.TRANSPARENT, 14));
+                star.setContentDescription((marked ? "Убрать из избранного " : "В избранное ") + name);
+                star.setOnClickListener(v -> {
+                    if (busy || masterKey == null) return;
+                    byte[] copy = masterKey.clone(); VaultApi client = api; String session = token;
+                    runTask("Обновляем избранное…", () -> {
+                        try { writeProperty(client, session, copy, id, "favorite", !marked); return true; }
+                        finally { Arrays.fill(copy, (byte)0); }
+                    }, ok -> { if (session.equals(token) && masterKey != null) refresh(marked ? "Убрано из избранного." : "Добавлено в избранное."); });
+                });
+                row.addView(star, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            }
             Button more = new Button(this); styleCompactButton(more); more.setText("•••");
             more.setTextColor(muted()); more.setBackground(pressable(Color.TRANSPARENT, 14));
             more.setContentDescription("Действия с файлом " + name);
@@ -871,7 +896,7 @@ public final class MainActivity extends FragmentActivity {
         VaultApi selectedApi = api; String selectedToken = token;
         runTask("Выход…", () -> { boolean revoked; try { selectedApi.logout(selectedToken); revoked = true; } catch (Exception e) { revoked = false; } sessionStore.clear(); return revoked; }, revoked -> {
             if (masterKey != null) Arrays.fill(masterKey, (byte) 0);
-            dismissVaultDialogs(); masterKey = null; token = null; api = null; accountIdentity = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText("");
+            dismissVaultDialogs(); masterKey = null; token = null; api = null; accountIdentity = null; documentIds = new String[0]; documentNames = new String[0]; favorites.clear(); thumbnails.clear(); documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText("");
             renderDocuments(); updateScreen(); status.setText(revoked ? "Вы вышли из аккаунта." : "Вы вышли на этом устройстве. Сервер не подтвердил завершение сессии.");
         });
     }
@@ -915,11 +940,15 @@ public final class MainActivity extends FragmentActivity {
     }
     private void showListing(DocumentListing listing) {
         knownRevisions.clear(); knownRevisions.putAll(listing.revisions);
+        favorites.clear(); favorites.addAll(listing.favorites);
+        thumbnails.clear(); thumbnails.putAll(listing.thumbnails);
         documentIds = listing.ids; documentNames = listing.names; documentExpiry.clear(); documentExpiry.putAll(listing.dates); documentText.clear(); documentText.putAll(listing.texts); documentFolders.clear(); documentFolders.putAll(listing.folders); savedFolders.clear(); savedFolders.addAll(listing.savedFolders); renderDocuments();
     }
 
     private static final class ListingBuilder {
         java.util.List<String> idList = new java.util.ArrayList<>(), nameList = new java.util.ArrayList<>();
+        final java.util.Set<String> favorites = new java.util.HashSet<>();
+        final java.util.Map<String, android.graphics.Bitmap> thumbnails = new java.util.HashMap<>();
         java.util.Set<String> saved = new java.util.TreeSet<>();
         final java.util.Map<String, String> revisions = new java.util.HashMap<>();
         java.util.Map<String, String> dates = new java.util.HashMap<>();
@@ -936,6 +965,9 @@ public final class MainActivity extends FragmentActivity {
                     folderRecord = "documentvault.folder.v1".equals(data.optString("recordType", ""));
                     if (folderRecord) { if (!folder.isEmpty()) saved.add(folder); }
                     else {
+                        if (data.optBoolean("favorite", false)) favorites.add(id);
+                        android.graphics.Bitmap thumbnail = DocumentThumbnail.decode(data.optString("thumbnail", ""));
+                        if (thumbnail != null) thumbnails.put(id, thumbnail);
                         String title = data.optString("name", ""); if (!title.trim().isEmpty()) name = title;
                         String text = data.optString("text", ""); if (!text.isEmpty()) texts.put(id, text);
                         if (!folder.isEmpty()) folders.put(id, folder);
@@ -947,12 +979,14 @@ public final class MainActivity extends FragmentActivity {
         }
         DocumentListing build(boolean error) {
             return new DocumentListing(idList.toArray(new String[0]), nameList.toArray(new String[0]),
-                dates, texts, folders, saved, revisions, error);
+                dates, texts, folders, saved, revisions, error, favorites, thumbnails);
         }
     }
     private static final class DocumentListing {
         final String[] ids, names; final java.util.Map<String, String> dates, texts, folders; final java.util.Set<String> savedFolders; final java.util.Map<String, String> revisions; final boolean reminderError;
-        DocumentListing(String[] ids, String[] names, java.util.Map<String, String> dates, java.util.Map<String, String> texts, java.util.Map<String, String> folders, java.util.Set<String> savedFolders, java.util.Map<String, String> revisions, boolean reminderError) { this.ids = ids; this.names = names; this.dates = dates; this.texts = texts; this.folders = folders; this.savedFolders = savedFolders; this.revisions = revisions; this.reminderError = reminderError; }
+        final java.util.Set<String> favorites;
+        final java.util.Map<String, android.graphics.Bitmap> thumbnails;
+        DocumentListing(String[] ids, String[] names, java.util.Map<String, String> dates, java.util.Map<String, String> texts, java.util.Map<String, String> folders, java.util.Set<String> savedFolders, java.util.Map<String, String> revisions, boolean reminderError, java.util.Set<String> favorites, java.util.Map<String, android.graphics.Bitmap> thumbnails) { this.favorites = favorites; this.thumbnails = thumbnails; this.ids = ids; this.names = names; this.dates = dates; this.texts = texts; this.folders = folders; this.savedFolders = savedFolders; this.revisions = revisions; this.reminderError = reminderError; }
     }
     private void checkForRemoteChanges() {
         if (token == null || masterKey == null || busy || syncChecking || activeDocumentDrag!=null) return;
@@ -1035,7 +1069,7 @@ public final class MainActivity extends FragmentActivity {
                 for (String id : ids) {
                     if (Thread.currentThread().isInterrupted()) break;
                     if (folder == null) selectedApi.moveToTrash(selectedToken, id);
-                    else writeFolder(selectedApi, selectedToken, key, id, folder);
+                    else writeProperty(selectedApi, selectedToken, key, id, "folder", folder);
                     completed++;
                 }
             } catch (Exception e) {
@@ -1053,14 +1087,14 @@ public final class MainActivity extends FragmentActivity {
             }
         });
     }
-    private static void writeFolder(VaultApi api, String token, byte[] key, String id, String folder) throws Exception {
+    private static void writeProperty(VaultApi api, String token, byte[] key, String id, String field, Object value) throws Exception {
         byte[] plain = null, updated = null;
         try {
             byte[] encrypted = api.metadata(token, id);
             JSONObject data;
             if (encrypted == null) data = new JSONObject();
             else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
-            data.put("folder", folder); updated = data.toString().getBytes(StandardCharsets.UTF_8);
+            data.put(field, value); updated = data.toString().getBytes(StandardCharsets.UTF_8);
             api.updateMetadata(token, id, VaultCrypto.encrypt(key, updated, "metadata:" + id), encrypted);
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);
@@ -1178,6 +1212,7 @@ public final class MainActivity extends FragmentActivity {
         if (token == null || masterKey == null) { status.setText("Войдите и разблокируйте хранилище."); return; }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(intent, PICK_DOCUMENT);
     }
     private void capturePhoto() {
@@ -1225,40 +1260,73 @@ public final class MainActivity extends FragmentActivity {
             }, message -> status.setText(message));
             return;
         }
-        if (requestCode != PICK_DOCUMENT || resultCode != RESULT_OK || data == null || data.getData() == null || token == null || masterKey == null) return;
-        uploadUri(data.getData(), null);
+        if (requestCode != PICK_DOCUMENT || resultCode != RESULT_OK || data == null || token == null || masterKey == null) return;
+        java.util.Set<Uri> uris = new java.util.LinkedHashSet<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+        }
+        if (data.getData() != null) uris.add(data.getData());
+        uris.remove(null);
+        if (uris.size() == 1) uploadUri(uris.iterator().next(), null);
+        else if (!uris.isEmpty()) uploadMany(new java.util.ArrayList<>(uris));
+    }
+    private void uploadMany(java.util.List<Uri> uris) {
+        byte[] key = masterKey.clone(); VaultApi client = api; String session = token;
+        String folder = selectedFolder == null ? "" : selectedFolder;
+        String account = accountIdentity;
+        runTask("Загрузка файлов…", () -> {
+            try {
+                return UploadBatch.run(uris, uri -> {
+                    UploadResult result = uploadOne(uri, key, client, session, folder);
+                    if (result.text == null) return result.metadataSaved ? UploadBatch.Result.NO_OCR : UploadBatch.Result.NO_METADATA;
+                    try {
+                        java.time.LocalDate date = DateSuggestions.findExpiry(result.text);
+                        persistOcr(result, date == null ? "" : date.toString(), key, client, session, account);
+                        return UploadBatch.Result.COMPLETE;
+                    } catch (Exception e) { return UploadBatch.Result.NO_OCR; }
+                }, this::taskMessage);
+            } finally { Arrays.fill(key, (byte)0); }
+        }, summary -> { if (session.equals(token) && masterKey != null) refresh(summary); });
     }
     private void uploadUri(Uri uri, File temporaryCapture) {
         byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token;
+        String folder = selectedFolder == null ? "" : selectedFolder;
         runTask("Шифрование и загрузка…", () -> {
-            byte[] file = null; byte[] payload = null;
-            try {
-                String name = fileName(uri); file = readBounded(uri);
-                byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
-                if (nameBytes.length < 1 || nameBytes.length > 4096) throw new IllegalArgumentException("Некорректное имя файла");
-                payload = ByteBuffer.allocate(4 + nameBytes.length + file.length).putInt(nameBytes.length).put(nameBytes).put(file).array();
-                String id = UUID.randomUUID().toString();
-                selectedApi.upload(selectedToken, id, VaultCrypto.encrypt(key, payload, "document:" + id));
-                byte[] metadata = new JSONObject().put("name", name).put("text", "").put("expiry", "").toString().getBytes(StandardCharsets.UTF_8);
-                try { selectedApi.saveMetadata(selectedToken, id, VaultCrypto.encrypt(key, metadata, "metadata:" + id)); }
-                catch (Exception error) { return new UploadResult(id, name, null, error instanceof VaultApi.HttpFailure && ((VaultApi.HttpFailure) error).status == 413 ? "Документ загружен, но для названия нет места в хранилище." : "Документ загружен. Сохранить название не удалось."); }
-                finally { Arrays.fill(metadata, (byte) 0); }
-                String mime = getContentResolver().getType(uri);
-                boolean isPdf = (mime != null && mime.equals("application/pdf")) || name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
-                taskMessage("Распознаём текст…");
-                try {
-                    if (isPdf) return new UploadResult(id, name, LocalOcr.recognizePdf(getApplicationContext(), file, (page, total) -> taskMessage("Распознаём страницу " + page + " из " + total + "…")), "Документ загружен и распознан.");
-                    LocalOcr.ImageResult result = LocalOcr.recognizeImage(getApplicationContext(), file);
-                    return new UploadResult(id, name, result.text, result.cropped ? "Границы документа найдены. Проверьте результат." : "Границы не найдены: распознано исходное фото.", result.layout.toString());
-                }
-                catch (Exception | LinkageError error) { return new UploadResult(id, name, null, "Документ загружен, но OCR не сработал: " + error.getClass().getSimpleName()); }
-            } finally { Arrays.fill(key, (byte) 0); if (file != null) Arrays.fill(file, (byte) 0); if (payload != null) Arrays.fill(payload, (byte) 0); if (temporaryCapture != null) temporaryCapture.delete(); }
+            try { return uploadOne(uri, key, selectedApi, selectedToken, folder); }
+            finally { Arrays.fill(key, (byte)0); if (temporaryCapture != null) temporaryCapture.delete(); }
         }, result -> {
+            if (!selectedToken.equals(token) || masterKey == null) return;
             status.setText(result.message);
             if (result.text != null) saveRecognizedAutomatically(result); else refresh(result.message);
         });
     }
+    private UploadResult uploadOne(Uri uri, byte[] key, VaultApi selectedApi, String selectedToken, String folder) throws Exception {
+        byte[] file = null; byte[] payload = null;
+        try {
+            String name = fileName(uri); file = readBounded(uri);
+            byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+            if (nameBytes.length < 1 || nameBytes.length > 4096) throw new IllegalArgumentException("Некорректное имя файла");
+            payload = ByteBuffer.allocate(4 + nameBytes.length + file.length).putInt(nameBytes.length).put(nameBytes).put(file).array();
+            String id = UUID.randomUUID().toString();
+            selectedApi.upload(selectedToken, id, VaultCrypto.encrypt(key, payload, "document:" + id));
+            if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) PdfTextLayer.init(getApplicationContext());
+            byte[] metadata = new JSONObject().put("name", name).put("text", "").put("expiry", "").put("folder", folder).put("thumbnail", DocumentThumbnail.create(name, file)).toString().getBytes(StandardCharsets.UTF_8);
+            try { selectedApi.saveMetadata(selectedToken, id, VaultCrypto.encrypt(key, metadata, "metadata:" + id)); }
+            catch (Exception error) { UploadResult partial = new UploadResult(id, name, null, error instanceof VaultApi.HttpFailure && ((VaultApi.HttpFailure) error).status == 413 ? "Документ загружен, но для названия нет места в хранилище." : "Документ загружен. Сохранить название не удалось."); partial.metadataSaved = false; return partial; }
+            finally { Arrays.fill(metadata, (byte) 0); }
+            String mime = getContentResolver().getType(uri);
+            boolean isPdf = (mime != null && mime.equals("application/pdf")) || name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+            taskMessage("Распознаём текст…");
+            try {
+                if (isPdf) return new UploadResult(id, name, LocalOcr.recognizePdf(getApplicationContext(), file, (page, total) -> taskMessage("Распознаём страницу " + page + " из " + total + "…")), "Документ загружен и распознан.");
+                LocalOcr.ImageResult result = LocalOcr.recognizeImage(getApplicationContext(), file);
+                return new UploadResult(id, name, result.text, result.cropped ? "Границы документа найдены. Проверьте результат." : "Границы не найдены: распознано исходное фото.", result.layout.toString());
+            }
+            catch (Exception | LinkageError error) { return new UploadResult(id, name, null, "Документ загружен, но OCR не сработал: " + error.getClass().getSimpleName()); }
+        } finally { if (file != null) Arrays.fill(file, (byte)0); if (payload != null) Arrays.fill(payload, (byte)0); }
+    }
     private static final class UploadResult {
+        boolean metadataSaved = true;
         final String id, name, text, message, layout;
         UploadResult(String id, String name, String text, String message) { this(id, name, text, message, null); }
         UploadResult(String id, String name, String text, String message, String layout) { this.id = id; this.name = name; this.text = text; this.message = message; this.layout = layout; }
@@ -1335,20 +1403,24 @@ public final class MainActivity extends FragmentActivity {
         if (!expiry.isEmpty()) try { java.time.LocalDate.parse(expiry); } catch (java.time.DateTimeException e) { status.setText("Неверная дата. Текст OCR не сохранён."); return; }
         byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token; String identity = accountIdentity;
         runTask("Шифрование текста OCR…", () -> {
-            byte[] bytes = null, plain = null;
-            try {
-                byte[] old = selectedApi.metadata(selectedToken, result.id); JSONObject data;
-                if (old == null) data = new JSONObject(); else { plain = VaultCrypto.decrypt(key, old, "metadata:" + result.id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
-                if (!data.has("name")) data.put("name", result.name);
-                data.put("text", result.text).put("expiry", expiry);
-                if (result.layout == null) data.remove("ocrLayout"); else data.put("ocrLayout", new JSONObject(result.layout));
-                bytes = data.toString().getBytes(StandardCharsets.UTF_8);
-                selectedApi.updateMetadata(selectedToken, result.id, VaultCrypto.encrypt(key, bytes, "metadata:" + result.id), old);
-                if (identity != null) try { new ReminderStore(getApplicationContext()).put(identity, result.id, expiry); }
-                    catch (Exception e) { return "Данные сохранены, но напоминание не настроено."; }
-                return expiry.isEmpty() ? "Текст сохранён. Срок действия автоматически не найден." : "Текст сохранён. Срок действия: " + expiry + ". Проверьте его в документе.";
-            } finally { Arrays.fill(key, (byte) 0); if (bytes != null) Arrays.fill(bytes, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); }
+            try { return persistOcr(result, expiry, key, selectedApi, selectedToken, identity); }
+            finally { Arrays.fill(key, (byte)0); }
         }, message -> { activeOcrId = null; renderDocuments(); if (!expiry.isEmpty() && !message.contains("не настроено")) enableReminders(); refresh(message); });
+    }
+    private String persistOcr(UploadResult result, String expiry, byte[] key, VaultApi selectedApi, String selectedToken, String identity) throws Exception {
+        byte[] bytes = null, plain = null;
+        try {
+            byte[] old = selectedApi.metadata(selectedToken, result.id); JSONObject data;
+            if (old == null) data = new JSONObject(); else { plain = VaultCrypto.decrypt(key, old, "metadata:" + result.id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
+            if (!data.has("name")) data.put("name", result.name);
+            data.put("text", result.text).put("expiry", expiry);
+            if (result.layout == null) data.remove("ocrLayout"); else data.put("ocrLayout", new JSONObject(result.layout));
+            bytes = data.toString().getBytes(StandardCharsets.UTF_8);
+            selectedApi.updateMetadata(selectedToken, result.id, VaultCrypto.encrypt(key, bytes, "metadata:" + result.id), old);
+            if (identity != null) try { new ReminderStore(getApplicationContext()).put(identity, result.id, expiry); }
+                catch (Exception e) { return "Данные сохранены, но напоминание не настроено."; }
+            return expiry.isEmpty() ? "Текст сохранён. Срок действия автоматически не найден." : "Текст сохранён. Срок действия: " + expiry + ". Проверьте его в документе.";
+        } finally { if (bytes != null) Arrays.fill(bytes, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); }
     }
     private void chooseDocument() {
         if (token == null || masterKey == null) { status.setText("Войдите и разблокируйте хранилище."); return; }
@@ -1449,6 +1521,7 @@ public final class MainActivity extends FragmentActivity {
         byte[] key = masterKey.clone(); VaultApi selectedApi = api; String selectedToken = token;
         String displayName = null; for (int i = 0; i < documentIds.length; i++) if (documentIds[i].equals(id) && i < documentNames.length && !documentNames[i].equals(id)) { displayName = documentNames[i]; break; }
         final String selectedName = displayName;
+        boolean needsThumbnail = !thumbnails.containsKey(id);
         runTask("Загрузка и расшифровка…", () -> {
             byte[] plain = null;
             try {
@@ -1462,6 +1535,13 @@ public final class MainActivity extends FragmentActivity {
                 name = name.substring(name.lastIndexOf('/') + 1);
                 if (name.trim().isEmpty() || name.equals(".") || name.equals("..")) name = "document";
                 byte[] content = new byte[buffer.remaining()]; buffer.get(content);
+                if (needsThumbnail) {
+                    try {
+                        if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) PdfTextLayer.init(getApplicationContext());
+                        String thumbnail = DocumentThumbnail.create(name, content);
+                        if (!thumbnail.isEmpty()) writeProperty(selectedApi, selectedToken, key, id, "thumbnail", thumbnail);
+                    } catch (Exception ignored) { /* A preview must also work without a metadata write. */ }
+                }
                 return new FileData(selectedName == null ? name : selectedName, content);
             } finally { Arrays.fill(key, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); }
         }, done);
@@ -1580,6 +1660,6 @@ public final class MainActivity extends FragmentActivity {
             return out.toByteArray();
         }
     }
-    private void lock() { dismissVaultDialogs(); activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
+    private void lock() { dismissVaultDialogs(); activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; favorites.clear(); thumbnails.clear(); documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
     @Override protected void onDestroy() { dismissVaultDialogs(); activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; token = null; executor.shutdownNow(); super.onDestroy(); }
 }

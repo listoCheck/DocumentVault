@@ -374,6 +374,7 @@ class FxDesktopTest {
             val image = BufferedImage(1200, 1000, BufferedImage.TYPE_INT_RGB)
             image.createGraphics().also { it.color = java.awt.Color.WHITE; it.fillRect(0, 0, image.width, image.height); it.color = java.awt.Color.BLACK; it.font = java.awt.Font("Arial", java.awt.Font.PLAIN, 100); it.drawString("DOCUMENT", 120, 300); it.dispose() }
             val imageBytes = java.io.ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray(); image.flush()
+            val batchFiles = listOf("first.png", "second.png").map { temp.resolve(it).toFile().apply { writeBytes(imageBytes) } }
             val imagePayload = DocumentPayload.encode("ocr.png", imageBytes); imageBytes.fill(0)
             try { api.upload(token, imageId, VaultCrypto.encrypt(master, imagePayload, "document:$imageId".toByteArray())) } finally { imagePayload.fill(0) }
             val imageMeta = """{"name":"ocr.png","text":"DOCUMENT","ocrLayout":{"version":1,"words":[["DOCUMENT",0.1,0.2,0.7,0.32]]}}""".toByteArray()
@@ -490,6 +491,32 @@ class FxDesktopTest {
             awaitStatus("Файл восстановлен")
             assertTrue(extras.first() in api.list(token))
             assertTrue(extras.last() !in api.list(token))
+            val before = api.list(token).toSet()
+            fx {
+                val upload = VaultFxApp::class.java.getDeclaredMethod("uploadFiles", List::class.java)
+                upload.isAccessible = true
+                upload.invoke(app, batchFiles)
+            }
+            awaitStatus("Загружено: 2 из 2")
+            val added = api.list(token).filterNot(before::contains)
+            assertEquals(2, added.size)
+            fun metadataOf(id: String): com.fasterxml.jackson.databind.JsonNode {
+                val data = VaultCrypto.decrypt(master, api.metadata(token, id)!!, "metadata:$id".toByteArray())
+                return try { com.fasterxml.jackson.databind.ObjectMapper().readTree(data) } finally { data.fill(0) }
+            }
+            added.forEach { id ->
+                val data = metadataOf(id)
+                assertTrue(data.path("text").asText().isNotBlank())
+                val bytes = java.util.Base64.getDecoder().decode(data.path("thumbnail").asText())
+                assertEquals(112, ImageIO.read(bytes.inputStream()).width)
+            }
+            fx {
+                window.scene.root.applyCss(); window.scene.root.layout()
+                val cell = nodes().filterIsInstance<javafx.scene.control.ListCell<*>>().first { it.item == added.first() }
+                cell.lookupAll("*").filterIsInstance<Button>().first { it.text == "☆" }.fire()
+            }
+            awaitStatus("Добавлено в избранное")
+            assertTrue(metadataOf(added.first()).path("favorite").asBoolean())
         } finally { fx { app.stop(); window.close() }; master.fill(0); prefs.removeNode(); server.stop() }
     }
 }

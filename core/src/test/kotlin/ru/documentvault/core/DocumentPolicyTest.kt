@@ -1,13 +1,27 @@
 package ru.documentvault.core
 
+import ru.documentvault.sync.UploadBatch
 import ru.documentvault.sync.DocumentOrder
 import ru.documentvault.sync.DocumentFilter
 import ru.documentvault.sync.IdleLock
 import kotlin.test.*
 
 class DocumentPolicyTest {
+    @Test fun partialBatch() {
+        val seen = mutableListOf<Int>()
+        val report = UploadBatch.run(listOf(1, 2, 3), { index ->
+            seen.add(index)
+            if (index == 2) throw java.io.IOException()
+            if (index == 3) UploadBatch.Result.NO_OCR else UploadBatch.Result.COMPLETE
+        }, {})
+        assertEquals(listOf(1, 2, 3), seen)
+        assertTrue(report.contains("2 из 3"))
+        assertTrue(report.contains("Без распознавания: 1"))
+    }
     @Test fun documentFilters() {
         val today = java.time.LocalDate.of(2028, 2, 1)
+        assertTrue(DocumentFilter.FAVORITES.matches(null, null, today, true))
+        assertFalse(DocumentFilter.FAVORITES.matches(null, null, today, false))
         fun accepts(days: Long) = DocumentFilter.SOON.matches(today.plusDays(days).toString(), null, today)
         assertFalse(accepts(-1))
         assertTrue(accepts(0))

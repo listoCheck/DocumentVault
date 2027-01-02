@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import ru.documentvault.sync.DocumentOrder
 import ru.documentvault.sync.DocumentFilter
+import ru.documentvault.sync.UploadBatch
 import ru.documentvault.sync.IdleLock
 import javafx.application.Application
 import javafx.application.Platform
@@ -39,6 +40,8 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private var reminderDay: LocalDate? = null
     private var light = prefs.getBoolean("lightTheme", false)
     private val documents = FXCollections.observableArrayList<String>()
+    private val favorites = mutableSetOf<String>()
+    private val thumbnails = mutableMapOf<String, javafx.scene.image.Image>()
     private val names = mutableMapOf<String, String>()
     private val texts = mutableMapOf<String, String>()
     private val dates = mutableMapOf<String, LocalDate>()
@@ -228,7 +231,9 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                     contextMenu = menu
                     val symbol = if (item == activeOcrId) ProgressIndicator().apply {
                         prefWidth = 34.0; prefHeight = 34.0; accessibleText = "Распознавание документа"
-                    } else Label(if (pdf) "PDF" else "IMG").apply { styleClass.add(if (pdf) "pdf" else "image-type") }
+                    } else thumbnails[item]?.let { thumbnail ->
+                        javafx.scene.image.ImageView(thumbnail).apply { fitWidth = 42.0; fitHeight = 48.0; isPreserveRatio = true }
+                    } ?: Label(if (pdf) "PDF" else "IMG").apply { styleClass.add(if (pdf) "pdf" else "image-type") }
                     val title = Label(name).apply { styleClass.add("filename"); tooltip = Tooltip(name); minWidth = 0.0 }
                     val info = VBox(4.0, title, label(folders[item].orEmpty().ifEmpty { "Без папки" })).apply {
                         minWidth = 0.0; HBox.setHgrow(this, Priority.ALWAYS)
@@ -241,7 +246,20 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
                         styleClass.add("quiet"); accessibleText = "Действия с файлом $name"; tooltip = Tooltip("Действия")
                         setOnAction { if (!busy) { targetRow(); menu.show(this, javafx.geometry.Side.BOTTOM, 0.0, 2.0) } }
                     }
-                    graphic = HBox(14.0, symbol, info, whenDue, more).apply {
+                    val marked = item in favorites
+                    val star = Button(if (marked) "★" else "☆").apply {
+                        styleClass.add("quiet"); style = "-fx-font-size: 20px;"
+                        accessibleText = if (marked) "Убрать из избранного" else "В избранное"
+                        tooltip = Tooltip(accessibleText)
+                        setOnAction {
+                            if (!busy) saveMetadata(item, "Обновляем избранное…", { it.put("favorite", !marked) }) {
+                                if (marked) favorites.remove(item) else favorites.add(item)
+                                filter(); list.refresh()
+                                status.text = if (marked) "Убрано из избранного." else "Добавлено в избранное."
+                            }
+                        }
+                    }
+                    graphic = HBox(10.0, symbol, info, whenDue, star, more).apply {
                         alignment = Pos.CENTER_LEFT; prefWidthProperty().bind(list.widthProperty().subtract(52.0))
                     }
                 }
@@ -471,7 +489,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         accessGeneration++
         javafx.stage.Window.getWindows().toList().filterIsInstance<Stage>().filter { it.owner === stage }.forEach { it.hide() }
         previewWindows.toList().forEach { it.close() }; recoveryInput.clear(); key?.fill(0); key = null
-        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownRevisions.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
+        favorites.clear(); thumbnails.clear(); names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear(); knownRevisions.clear(); selectedFolder = null; documents.clear(); allIds.clear(); search.clear(); renderFolders(); count.text = "0 документов"
         updateAuthState(); status.text = "Хранилище заблокировано."
     }
     private fun interactiveHello(): WindowsHelloStore {
@@ -563,10 +581,17 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
 
     private fun showListing(result: Listing) {
         knownRevisions.clear(); knownRevisions.putAll(result.revisions)
-        names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear()
+        favorites.clear(); thumbnails.clear(); names.clear(); texts.clear(); dates.clear(); folders.clear(); savedFolders.clear()
         result.metadata.forEach { (id, value) ->
             val folder = value.path("folder").asText("")
             if (value.path("recordType").asText("") == "documentvault.folder.v1") { if (folder.isNotBlank()) savedFolders.add(folder); return@forEach }
+            if (value.path("favorite").asBoolean(false)) favorites.add(id)
+            value.path("thumbnail").asText("").takeIf { it.length in 1..32768 }?.let { encoded ->
+                runCatching {
+                    val bytes = java.util.Base64.getDecoder().decode(encoded)
+                    javafx.scene.image.Image(bytes.inputStream(), 96.0, 96.0, true, true)
+                }.getOrNull()?.takeUnless { it.isError }?.let { thumbnails[id] = it }
+            }
             if (folder.isNotBlank()) folders[id] = folder
             value.path("name").asText("").takeIf(String::isNotBlank)?.let { names[id] = it }
             value.path("text").asText("").takeIf(String::isNotBlank)?.let { texts[id] = it }
@@ -607,7 +632,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         list.selectionModel.clearSelection()
         val today = LocalDate.now()
         documents.setAll(allIds.filter { id ->
-            if (!fileFilter.matches(dates[id]?.toString(), texts[id], today)) return@filter false
+            if (!fileFilter.matches(dates[id]?.toString(), texts[id], today, id in favorites)) return@filter false
             if (q.isEmpty()) selectedFolder == null || folders.getOrDefault(id, "") == selectedFolder
             else OcrSearch.matches("${names[id] ?: id} ${texts[id] ?: ""}", q)
         }.sortedWith(sortOrder.comparator<String>({ names[it] ?: it }, { dates[it]?.toString() })))
@@ -729,24 +754,42 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
 
     private fun selected(): String? = list.selectionModel.selectedItems.singleOrNull() ?: run { error("Выберите один документ."); null }
     private fun upload() {
-        val current = token ?: return error("Сначала войдите в аккаунт."); val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище.")
-        val file = FileChooser().apply { title = "Выберите документ" }.showOpenDialog(stage) ?: run { secret.fill(0); return }
+        val files = FileChooser().apply { title = "Выберите один или несколько документов" }
+            .showOpenMultipleDialog(stage) ?: return
+        uploadFiles(files.distinct())
+    }
+    private fun uploadFiles(files: List<java.io.File>) {
+        if (busy || files.isEmpty()) return
+        val current = token ?: return error("Сначала войдите в аккаунт.")
+        val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище.")
         val destination = selectedFolder.orEmpty()
-        task("Шифруем и загружаем файл…", {
+        val account = identity
+        val generation = accessGeneration
+        task("Шифруем и загружаем файлы…", {
             try {
-                require(Files.size(file.toPath()) <= FILE_LIMIT) { "Размер файла превышает 15 МиБ." }
-                val id = UUID.randomUUID().toString(); val content = Files.readAllBytes(file.toPath())
-                val payload = try { DocumentPayload.encode(file.name, content) } finally { content.fill(0) }
-                try { api.upload(current, id, VaultCrypto.encrypt(secret, payload, "document:$id".toByteArray())) } finally { payload.fill(0) }
-                val meta = mapper.writeValueAsBytes(mapOf("name" to file.name, "text" to "", "expiry" to "", "folder" to destination))
-                val saved = try { api.saveMetadata(current, id, VaultCrypto.encrypt(secret, meta, "metadata:$id".toByteArray())); true } catch (_: Exception) { false } finally { meta.fill(0) }
-                id to saved
+                UploadBatch.run(files, { file ->
+                    require(Files.size(file.toPath()) <= FILE_LIMIT) { "Размер файла превышает 15 МиБ." }
+                    val id = UUID.randomUUID().toString()
+                    val content = Files.readAllBytes(file.toPath())
+                    try {
+                        val payload = DocumentPayload.encode(file.name, content)
+                        try { api.upload(current, id, VaultCrypto.encrypt(secret, payload, "document:$id".toByteArray())) }
+                        finally { payload.fill(0) }
+                        val meta = mapper.writeValueAsBytes(mapOf("name" to file.name, "text" to "", "expiry" to "",
+                            "folder" to destination, "thumbnail" to DocumentThumbnail.create(file.name, content)))
+                        try { api.saveMetadata(current, id, VaultCrypto.encrypt(secret, meta, "metadata:$id".toByteArray())) }
+                        catch (_: Exception) { return@run UploadBatch.Result.NO_METADATA }
+                        finally { meta.fill(0) }
+                        try {
+                            Platform.runLater { if (accessGeneration == generation) status.text = "Распознаём: ${file.name}" }
+                            recognizeAndSave(current, secret, id, file.name, content, null, account, file.name)
+                            UploadBatch.Result.COMPLETE
+                        } catch (_: Exception) { UploadBatch.Result.NO_OCR }
+                        catch (_: LinkageError) { UploadBatch.Result.NO_OCR }
+                    } finally { content.fill(0) }
+                }, { message -> Platform.runLater { if (accessGeneration == generation) status.text = message } })
             } finally { secret.fill(0) }
-        }) { (id, saved) ->
-            names[id] = file.name; if (destination.isNotEmpty()) folders[id] = destination; allIds.add(id); renderFolders(); filter(); list.selectionModel.select(id)
-            status.text = if (saved) "Файл загружен. Запускаем распознавание." else "Файл загружен, но метаданные не сохранены."
-            analyze()
-        }
+        }) { summary -> refreshWithStatus(summary) }
     }
     private fun download() {
         val current = token ?: return error("Сначала войдите в аккаунт."); val id = selected() ?: return
@@ -802,23 +845,8 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             try {
                 val plain = VaultCrypto.decrypt(secret, api.download(current, id), "document:$id".toByteArray())
                 val document = try { DocumentPayload.decode(plain) } finally { plain.fill(0) }
-                val recognition = try { LocalOcr.recognizeDetailed(document.first, document.second) } finally { document.second.fill(0) }
-                val text = recognition.text
-                val original = api.metadata(current, id)
-                val existing = original?.let { encrypted ->
-                    val bytes = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray()); try { mapper.readTree(bytes) } finally { bytes.fill(0) }
-                }
-                val data = if (existing is ObjectNode) existing.deepCopy() else mapper.createObjectNode()
-                if (!data.hasNonNull("name")) data.put("name", displayName ?: document.first)
-                val expiry = if (!data.has("expiry")) previous ?: DocumentDates.automaticExpiry(text)
-                    else data.path("expiry").asText().takeIf(String::isNotBlank)?.let { LocalDate.parse(it) }
-                        ?: if (previous == null) DocumentDates.automaticExpiry(text) else null
-                data.put("text", text)
-                data.put("expiry", expiry?.toString() ?: "")
-                if (recognition.layout == null) data.remove("ocrLayout") else data.set<com.fasterxml.jackson.databind.JsonNode>("ocrLayout", recognition.layout)
-                val bytes = mapper.writeValueAsBytes(data); try { api.updateMetadata(current, id, VaultCrypto.encrypt(secret, bytes, "metadata:$id".toByteArray()), original) } finally { bytes.fill(0) }
-                val reminderOk = if (account != null && System.getProperty("os.name").startsWith("Windows")) runCatching { WindowsReminderStore().put(account, id, expiry) }.isSuccess else true
-                Triple(text, expiry, reminderOk)
+                try { recognizeAndSave(current, secret, id, document.first, document.second, previous, account, displayName) }
+                finally { document.second.fill(0) }
             } finally { secret.fill(0) }
         }, id) { (text, expiry, reminderOk) ->
             texts[id] = text; if (expiry == null) dates.remove(id) else dates[id] = expiry; filter(); list.refresh()
@@ -826,6 +854,26 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
         }
     }
     private data class PreviewPage(val width: Int, val height: Int, val pixels: IntArray, val pageCount: Int, val textLayer: com.fasterxml.jackson.databind.JsonNode? = null)
+    private fun recognizeAndSave(current: String, secret: ByteArray, id: String, name: String, content: ByteArray,
+                                 previous: LocalDate?, account: String?, displayName: String?): Triple<String, LocalDate?, Boolean> {
+        val recognition = LocalOcr.recognizeDetailed(name, content)
+        val text = recognition.text
+        val original = api.metadata(current, id)
+        val existing = original?.let { encrypted ->
+            val bytes = VaultCrypto.decrypt(secret, encrypted, "metadata:$id".toByteArray()); try { mapper.readTree(bytes) } finally { bytes.fill(0) }
+        }
+        val data = if (existing is ObjectNode) existing.deepCopy() else mapper.createObjectNode()
+        if (!data.hasNonNull("name")) data.put("name", displayName ?: name)
+        val expiry = if (!data.has("expiry")) previous ?: DocumentDates.automaticExpiry(text)
+            else data.path("expiry").asText().takeIf(String::isNotBlank)?.let { LocalDate.parse(it) }
+                ?: if (previous == null) DocumentDates.automaticExpiry(text) else null
+        data.put("text", text)
+        data.put("expiry", expiry?.toString() ?: "")
+        if (recognition.layout == null) data.remove("ocrLayout") else data.set<com.fasterxml.jackson.databind.JsonNode>("ocrLayout", recognition.layout)
+        val bytes = mapper.writeValueAsBytes(data); try { api.updateMetadata(current, id, VaultCrypto.encrypt(secret, bytes, "metadata:$id".toByteArray()), original) } finally { bytes.fill(0) }
+        val reminderOk = if (account != null && System.getProperty("os.name").startsWith("Windows")) runCatching { WindowsReminderStore().put(account, id, expiry) }.isSuccess else true
+        return Triple(text, expiry, reminderOk)
+    }
     private fun renderPreview(bytes: ByteArray, name: String, pageIndex: Int): PreviewPage {
         fun pixels(image: java.awt.image.BufferedImage, pages: Int): PreviewPage {
             val values = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
@@ -850,12 +898,19 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
     private fun openPreview(withOcr: Boolean) {
         val current = token ?: return error("Сначала войдите в аккаунт."); val id = selected() ?: return
         val secret = key?.copyOf() ?: return error("Сначала разблокируйте хранилище."); val displayName = names[id]
+        val needsThumbnail = id !in thumbnails
         task("Загружаем документ для просмотра…", {
             var contents: ByteArray? = null
             try {
                 val plain = VaultCrypto.decrypt(secret, api.download(current, id), "document:$id".toByteArray())
                 val document = try { DocumentPayload.decode(plain) } finally { plain.fill(0) }; contents = document.second
                 val name = displayName ?: document.first
+                if (needsThumbnail) {
+                    val thumbnail = DocumentThumbnail.create(document.first, document.second)
+                    if (thumbnail.isNotEmpty()) try {
+                        writeMetadata(current, secret, id) { it.put("thumbnail", thumbnail) }
+                    } catch (_: Exception) { /* Thumbnail sync is optional for preview. */ }
+                }
                 var recognizedText: String? = null
                 val layout = if (!withOcr || name.endsWith(".pdf", true)) null else {
                     val encrypted = api.metadata(current, id) ?: throw IllegalStateException("Сначала распознайте документ заново.")
@@ -1125,7 +1180,7 @@ class VaultFxApp(private val server: String = SERVER, private val prefs: Prefere
             api.moveToTrash(current, id)
             if (account != null && System.getProperty("os.name").startsWith("Windows")) runCatching { WindowsReminderStore().put(account, id, null) }.isSuccess else true
         }) { reminderOk ->
-            allIds.remove(id); names.remove(id); texts.remove(id); dates.remove(id); folders.remove(id); renderFolders(); filter()
+            allIds.remove(id); thumbnails.remove(id); favorites.remove(id); names.remove(id); texts.remove(id); dates.remove(id); folders.remove(id); renderFolders(); filter()
             status.text = if (reminderOk) "Документ удалён." else "Документ удалён, но напоминание не обновлено."
         }
     }

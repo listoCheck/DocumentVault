@@ -310,7 +310,7 @@ public final class LocalOcr {
         } finally { it.delete(); }
     }
 
-    private static int readOrientation(byte[] input) {
+    static int readOrientation(byte[] input) {
         try (ByteArrayInputStream stream = new ByteArrayInputStream(input)) {
             return new ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
         } catch (IOException error) {

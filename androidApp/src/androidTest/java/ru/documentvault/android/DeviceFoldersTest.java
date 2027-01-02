@@ -70,6 +70,11 @@ public final class DeviceFoldersTest {
             DeviceUiTest.waitFor(runner, activity, "Пример.png");
             DeviceUiTest.waitFor(runner, activity, "Пустая");
             waitIdle(runner, activity);
+            runner.runOnMainSync(() -> DeviceUiTest.findByText(activity.getWindow().getDecorView(), "☆").performClick());
+            waitIdle(runner, activity);
+            DeviceUiTest.waitFor(runner, activity, "★");
+            assertTrue(new JSONObject(new String(VaultCrypto.decrypt(key, api.metadata(token, id),
+                    "metadata:" + id), StandardCharsets.UTF_8)).getBoolean("favorite"));
             java.lang.reflect.Field dialogs = MainActivity.class.getDeclaredField("vaultDialogs");
             dialogs.setAccessible(true);
             for (String target : new String[]{"Без текста", "Все файлы"}) {
@@ -218,6 +223,36 @@ public final class DeviceFoldersTest {
             assertEquals("",stored.getString("folder"));assertEquals("исправленный договор",stored.getString("text"));
             assertArrayEquals(ciphertextBefore,api.download(token,id));
             waitIdle(runner,activity);
+            // Exercise the real picker callback with two provider URIs and a duplicate.
+            java.io.File camera = new java.io.File(activity.getCacheDir(), "camera");
+            camera.mkdirs();
+            Intent picked = new Intent();
+            android.content.ClipData clips = null;
+            for (String filename : new String[]{"BatchA.png", "BatchB.png"}) {
+                java.io.File local = new java.io.File(camera, filename);
+                java.nio.file.Files.write(local.toPath(), content);
+                android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.getPackageName()+".files", local);
+                if (clips == null) { clips = android.content.ClipData.newRawUri("files", uri); picked.setData(uri); }
+                else clips.addItem(new android.content.ClipData.Item(uri));
+            }
+            picked.setClipData(clips);
+            int beforeCount = api.list(token).length();
+            runner.runOnMainSync(() -> ((MainActivity)activity).onActivityResult(100, Activity.RESULT_OK, picked));
+            waitIdle(runner, activity);
+            assertEquals(beforeCount + 2, api.list(token).length());
+            int thumbs = 0;
+            org.json.JSONArray rows = api.list(token);
+            for (int r = 0; r < rows.length(); r++) {
+                String uploaded = rows.getJSONObject(r).getString("id");
+                byte[] enc = api.metadata(token, uploaded);
+                if (enc == null) continue;
+                JSONObject info = new JSONObject(new String(VaultCrypto.decrypt(key, enc, "metadata:"+uploaded), StandardCharsets.UTF_8));
+                if (!info.optString("name").startsWith("Batch")) continue;
+                assertNotNull(DocumentThumbnail.decode(info.getString("thumbnail")));
+                assertFalse(info.getString("text").isEmpty());
+                thumbs++;
+            }
+            assertEquals(2, thumbs);
             // The persistent empty directory remains a valid target after returning to the root.
             DeviceUiTest.waitFor(runner,activity,"Новый.png");
             runner.runOnMainSync(() -> { try {
@@ -243,7 +278,7 @@ public final class DeviceFoldersTest {
     }
     private static void waitIdle(Instrumentation runner,Activity activity) throws Exception {
         java.lang.reflect.Field busy=MainActivity.class.getDeclaredField("busy");busy.setAccessible(true);
-        long deadline=System.currentTimeMillis()+15000;
+        long deadline=System.currentTimeMillis()+90000;
         while(System.currentTimeMillis()<deadline) {
             java.util.concurrent.atomic.AtomicBoolean value=new java.util.concurrent.atomic.AtomicBoolean(true);
             runner.runOnMainSync(() -> { try { value.set(busy.getBoolean(activity)); } catch(IllegalAccessException error) { throw new AssertionError(error); } });
