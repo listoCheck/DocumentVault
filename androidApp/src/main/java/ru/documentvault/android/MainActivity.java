@@ -17,7 +17,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.provider.OpenableColumns;
 import android.provider.MediaStore;
 import android.text.InputType;
-import android.view.WindowManager;
 import android.view.View;
 import android.view.Gravity;
 import android.widget.Button;
@@ -119,7 +118,6 @@ public final class MainActivity extends FragmentActivity {
         return new AlertDialog.Builder(this) {
             @Override public AlertDialog create() {
                 AlertDialog dialog = super.create();
-                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 vaultDialogs.add(dialog);
                 return dialog;
             }
@@ -159,7 +157,6 @@ public final class MainActivity extends FragmentActivity {
         if (stalePdf != null) for (File file : stalePdf) if (file.isFile() && file.getName().startsWith("document-")) file.delete();
         File[] stalePreviews = new File(getCacheDir(), "preview").listFiles();
         if (stalePreviews != null) for (File file : stalePreviews) if (file.isFile() && file.getName().startsWith("preview-")) file.delete();
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         boolean light = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 != android.content.res.Configuration.UI_MODE_NIGHT_YES;
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
