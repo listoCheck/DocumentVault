@@ -42,6 +42,7 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS sessions (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL)")
                 sql.executeUpdate("CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at)")
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, ciphertext BLOB NOT NULL, created_at INTEGER NOT NULL)")
+                Trash.initialize(sql)
                 sql.executeUpdate("CREATE TABLE IF NOT EXISTS document_metadata (document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE, ciphertext BLOB NOT NULL)")
             }
         }
@@ -79,6 +80,8 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
         }
     }
 
+    fun expireTrash() = connection().use { Trash.expire(it) }
+
     fun app(): Javalin = Javalin.create { config ->
         config.http.maxRequestSize = MAX_BODY
         config.routes.apply {
@@ -93,6 +96,22 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
             get("/v1/documents/{id}") { download(it) }
             get("/v1/documents/{id}/metadata") { metadata(it) }
             put("/v1/documents/{id}/metadata") { saveMetadata(it) }
+            get("/v1/trash") { ctx ->
+                val user = accountId(ctx)
+                val entries = connection().use { Trash.list(it, user) }
+                ctx.header("Cache-Control", "no-store").contentType("application/json").result(json.writeValueAsString(entries))
+            }
+            get("/v1/trash/{id}/metadata") { ctx ->
+                val user = accountId(ctx)
+                val data = connection().use { Trash.metadata(it, user, ctx.pathParam("id")) }
+                ctx.header("Cache-Control", "no-store").contentType("application/octet-stream").result(data)
+            }
+            post("/v1/trash/{id}") { deleteDocument(it) }
+            post("/v1/trash/{id}/restore") { ctx ->
+                val user = accountId(ctx)
+                quotaWrite(user) { Trash.restore(it, user, ctx.pathParam("id")) }
+                ctx.status(204)
+            }
             delete("/v1/documents/{id}") { deleteDocument(it) }
         }
     }
@@ -273,10 +292,7 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
 
     private fun deleteDocument(ctx: Context) {
         val user = accountId(ctx)
-        val deleted = connection().use { db -> db.prepareStatement("DELETE FROM documents WHERE id = ? AND account_id = ?").use { s ->
-            s.setString(1, ctx.pathParam("id")); s.setString(2, user); s.executeUpdate()
-        } }
-        if (deleted == 0) throw NotFoundResponse("Document not found")
+        quotaWrite(user) { Trash.move(it, user, ctx.pathParam("id"), maxDocuments, maxStorageBytes) }
         ctx.status(204)
     }
     private fun metadata(ctx: Context) {
@@ -293,10 +309,23 @@ class VaultServer(database: Path, private val maxDocuments: Int = 1_000, private
         val id = ctx.pathParam("id")
         val data = ctx.bodyAsBytes()
         if (data.size !in 29..(1024 * 1024) || data[0] != 1.toByte()) throw BadRequestResponse("Invalid encrypted metadata")
-        quotaWrite(user) { db -> db.prepareStatement("INSERT INTO document_metadata (document_id, ciphertext) SELECT id, ? FROM documents WHERE id = ? AND account_id = ? ON CONFLICT(document_id) DO UPDATE SET ciphertext=excluded.ciphertext").use { s ->
-            s.setBytes(1, data); s.setString(2, id); s.setString(3, user)
-            if (s.executeUpdate() == 0) throw NotFoundResponse("Document not found")
-        } }
+        quotaWrite(user) { db ->
+            ctx.header("If-Match")?.let { expected ->
+                db.prepareStatement("SELECT hex(substr(m.ciphertext,1,13)) FROM documents d LEFT JOIN document_metadata m ON d.id=m.document_id WHERE d.id=? AND d.account_id=?").use { q ->
+                    q.setString(1, id); q.setString(2, user)
+                    q.executeQuery().use { row ->
+                        if (!row.next()) throw NotFoundResponse("Document not found")
+                        if (expected != "\"${row.getString(1)}\"") throw io.javalin.http.HttpResponseException(412, "Metadata changed")
+                    }
+                }
+            }
+            db.prepareStatement("""INSERT INTO document_metadata (document_id, ciphertext)
+                SELECT id, ? FROM documents WHERE id = ? AND account_id = ?
+                ON CONFLICT(document_id) DO UPDATE SET ciphertext=excluded.ciphertext""").use { s ->
+                s.setBytes(1, data); s.setString(2, id); s.setString(3, user)
+                if (s.executeUpdate() == 0) throw NotFoundResponse("Document not found")
+            }
+        }
         ctx.status(204)
     }
 }
@@ -308,8 +337,13 @@ fun main() {
     val host = System.getenv("VAULT_BIND") ?: "127.0.0.1"
     val trustLoopbackProxy = System.getenv("VAULT_TRUST_LOOPBACK_PROXY") == "true"
     require(!trustLoopbackProxy || host in setOf("127.0.0.1", "::1")) { "Trusted proxy mode requires a loopback bind" }
-    val app = VaultServer(database, trustLoopbackProxy = trustLoopbackProxy).app()
-    app.start(host, port)
+    val server = VaultServer(database, trustLoopbackProxy = trustLoopbackProxy)
+    server.app().start(host, port)
+    java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "vault-trash-expiry").apply { isDaemon = true }
+    }.scheduleWithFixedDelay({
+        runCatching { server.expireTrash() }.onFailure { System.err.println("Trash cleanup failed: " + it.javaClass.simpleName) }
+    }, 0, 1, java.util.concurrent.TimeUnit.HOURS)
 }
 
 /** Only a proxy on the same host may supply one numeric client address. */

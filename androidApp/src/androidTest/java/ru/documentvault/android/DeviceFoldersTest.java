@@ -69,6 +69,23 @@ public final class DeviceFoldersTest {
             });
             DeviceUiTest.waitFor(runner, activity, "Пример.png");
             DeviceUiTest.waitFor(runner, activity, "Пустая");
+            waitIdle(runner, activity);
+            api.moveToTrash(token, id);
+            runner.runOnMainSync(() -> DeviceUiTest.findByText(activity.getWindow().getDecorView(), "Корзина").performClick());
+            waitIdle(runner, activity);
+            java.lang.reflect.Field trash = MainActivity.class.getDeclaredField("trashDialog");
+            trash.setAccessible(true);
+            runner.runOnMainSync(() -> {
+                try {
+                    android.app.AlertDialog dialog = (android.app.AlertDialog)trash.get(activity);
+                    assertTrue(dialog.isShowing());
+                    assertTrue(dialog.getListView().getItemAtPosition(0).toString().startsWith("Пример.png"));
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                } catch (IllegalAccessException e) { throw new AssertionError(e); }
+            });
+            waitIdle(runner, activity);
+            assertTrue(api.trash(token, key).isEmpty());
+            assertTrue(api.list(token).toString().contains(id));
             String remoteId = UUID.randomUUID().toString();
             api.upload(token, remoteId, VaultCrypto.encrypt(key, folderPayload, "document:" + remoteId));
             byte[] remoteMetadata = new JSONObject().put("recordType", "documentvault.folder.v1").put("folder", "С другого устройства").toString().getBytes(StandardCharsets.UTF_8);

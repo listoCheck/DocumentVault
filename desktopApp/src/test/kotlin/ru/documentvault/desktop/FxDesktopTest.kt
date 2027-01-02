@@ -470,6 +470,26 @@ class FxDesktopTest {
             awaitStatus("Удалено файлов: 2")
             val remaining = api.list(token)
             assertTrue(imageId in remaining && extras.none { it in remaining })
+            fx { button("Корзина").fire() }
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            var restored = false
+            while (!restored && System.nanoTime() < until) {
+                fx {
+                    val pane = javafx.stage.Window.getWindows().map { it.scene.root }
+                        .filterIsInstance<javafx.scene.control.DialogPane>().firstOrNull()
+                    if (pane != null) {
+                        val choices = pane.lookupAll("*").filterIsInstance<javafx.scene.control.ComboBox<*>>().first()
+                        choices.selectionModel.select(choices.items.indexOfFirst { it.toString().startsWith(extras.first()) })
+                        (pane.lookupButton(javafx.scene.control.ButtonType.OK) as Button).fire()
+                        restored = true
+                    }
+                }
+                Thread.sleep(100)
+            }
+            assertTrue(restored)
+            awaitStatus("Файл восстановлен")
+            assertTrue(extras.first() in api.list(token))
+            assertTrue(extras.last() !in api.list(token))
         } finally { fx { app.stop(); window.close() }; master.fill(0); prefs.removeNode(); server.stop() }
     }
 }

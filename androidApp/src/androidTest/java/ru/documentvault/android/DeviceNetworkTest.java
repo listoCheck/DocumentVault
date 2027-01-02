@@ -37,5 +37,20 @@ public final class DeviceNetworkTest {
         api.upload(token, id, VaultCrypto.encrypt(recovered, payload, "document:" + id));
         assertArrayEquals(payload, VaultCrypto.decrypt(recovered, api.download(token, id), "document:" + id));
         assertTrue(api.list(token).toString().contains(id));
+        byte[] original = VaultCrypto.encrypt(key, new JSONObject().put("name","sample.pdf").toString().getBytes(StandardCharsets.UTF_8), "metadata:" + id);
+        api.updateMetadata(token, id, original, null);
+        byte[] edited = VaultCrypto.encrypt(key, new JSONObject().put("name","edited.pdf").toString().getBytes(StandardCharsets.UTF_8), "metadata:" + id);
+        api.updateMetadata(token, id, edited, original);
+        try {
+            api.updateMetadata(token, id, original, original);
+            org.junit.Assert.fail("Expected conflict");
+        } catch (VaultApi.HttpFailure e) { assertEquals(412, e.status); }
+        api.moveToTrash(token, id);
+        assertEquals(0, api.list(token).length());
+        assertTrue(api.trash(token, key).get(0).toString().startsWith("edited.pdf"));
+        api.restore(token, id);
+        assertArrayEquals(edited, api.metadata(token, id));
+        assertArrayEquals(payload, VaultCrypto.decrypt(key, api.download(token, id), "document:" + id));
+        assertTrue(api.trash(token, key).isEmpty());
     }
 }

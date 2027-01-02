@@ -14,6 +14,7 @@ import javax.swing.border.CompoundBorder
 import javax.swing.border.LineBorder
 import java.io.IOException
 import java.net.ConnectException
+import ru.documentvault.sync.TrashEntry
 import java.net.URI
 import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpTimeoutException
@@ -35,6 +36,7 @@ private val b64 = Base64.getEncoder()
 private val b64decode = Base64.getDecoder()
 
 class ApiException(val status: Int) : RuntimeException(when (status) {
+    412 -> "Документ изменён на другом устройстве. Обновите список и повторите изменение."
     413 -> "Превышен размер файла или лимит хранилища."
     429 -> "Слишком много попыток. Подождите и повторите."
     else -> "Ошибка сервера: HTTP $status"
@@ -67,10 +69,11 @@ class VaultApi(private val root: String = ROOT) {
         require(uri.scheme == "https" || (uri.scheme == "http" && uri.host.lowercase() in setOf("localhost", "127.0.0.1", "[::1]", "::1"))) { "Для удалённого сервера требуется HTTPS." }
     }
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-    private fun request(method: String, path: String, bytes: ByteArray = byteArrayOf(), token: String? = null, documentId: String? = null, jsonBody: Boolean = false): ByteArray {
+    private fun request(method: String, path: String, bytes: ByteArray = byteArrayOf(), token: String? = null, documentId: String? = null, jsonBody: Boolean = false, revision: String? = null): ByteArray {
         val builder = HttpRequest.newBuilder(URI.create(root + path)).timeout(Duration.ofSeconds(60))
         if (token != null) builder.header("Authorization", "Bearer $token")
         if (documentId != null) builder.header("X-Document-Id", documentId)
+        if (revision != null) builder.header("If-Match", "\"$revision\"")
         if (jsonBody) builder.header("Content-Type", "application/json")
         val publisher = if (bytes.isEmpty()) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofByteArray(bytes)
         val request = builder.method(method, publisher).build()
@@ -118,6 +121,18 @@ class VaultApi(private val root: String = ROOT) {
     fun download(token: String, id: String): ByteArray = request("GET", "/v1/documents/$id", token = token)
     fun metadata(token: String, id: String): ByteArray? = try { request("GET", "/v1/documents/$id/metadata", token = token) } catch (e: ApiException) { if (e.status == 404) null else throw e }
     fun saveMetadata(token: String, id: String, data: ByteArray) { request("PUT", "/v1/documents/$id/metadata", data, token) }
+    fun updateMetadata(token: String, id: String, data: ByteArray, previous: ByteArray?) {
+        request("PUT", "/v1/documents/$id/metadata", data, token, revision = ru.documentvault.sync.MetadataSync.revision(previous))
+    }
+    fun trash(token: String, key: ByteArray): List<TrashEntry> =
+        json.readTree(request("GET", "/v1/trash", token = token)).map { item ->
+            TrashEntry(item["id"].asText(), item["expiresAt"].asLong(), item["hasMetadata"].asBoolean(), { id ->
+                val data = request("GET", "/v1/trash/$id/metadata", token = token)
+                VaultCrypto.decrypt(key, data, "metadata:$id".toByteArray())
+            }, { bytes -> json.readTree(bytes).path("name").asText("") })
+        }
+    fun moveToTrash(token: String, id: String) { request("POST", "/v1/trash/$id", token = token) }
+    fun restore(token: String, id: String) { request("POST", "/v1/trash/$id/restore", token = token) }
     fun delete(token: String, id: String) { request("DELETE", "/v1/documents/$id", token = token) }
     fun logout(token: String) { request("DELETE", "/v1/sessions/current", token = token) }
 }

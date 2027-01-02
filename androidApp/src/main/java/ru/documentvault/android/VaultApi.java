@@ -1,5 +1,6 @@
 package ru.documentvault.android;
 
+import ru.documentvault.sync.TrashEntry;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -13,7 +14,7 @@ import java.util.Base64;
 public final class VaultApi {
     public static final class HttpFailure extends Exception {
         public final int status;
-        HttpFailure(int status) { super(status == 413 ? "Превышен размер файла или лимит хранилища." : status == 429 ? "Слишком много попыток. Подождите и повторите." : "Ошибка сервера: HTTP " + status); this.status = status; }
+        HttpFailure(int status) { super(status == 412 ? "Документ изменён на другом устройстве. Обновите список и повторите изменение." : status == 413 ? "Превышен размер файла или лимит хранилища." : status == 429 ? "Слишком много попыток. Подождите и повторите." : "Ошибка сервера: HTTP " + status); this.status = status; }
     }
     private final String root;
     public VaultApi(String root) {
@@ -24,11 +25,15 @@ public final class VaultApi {
         this.root = root;
     }
     private byte[] request(String method, String path, byte[] body, String token, String id, boolean json) throws Exception {
+        return request(method, path, body, token, id, json, null);
+    }
+    private byte[] request(String method, String path, byte[] body, String token, String id, boolean json, String revision) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) URI.create(root + path).toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(10000); connection.setReadTimeout(60000); connection.setRequestMethod(method);
         if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
         if (id != null) connection.setRequestProperty("X-Document-Id", id);
+        if (revision != null) connection.setRequestProperty("If-Match", "\"" + revision + "\"");
         if (json) connection.setRequestProperty("Content-Type", "application/json");
         try {
             if (body != null) { connection.setDoOutput(true); connection.setFixedLengthStreamingMode(body.length); try (var stream = connection.getOutputStream()) { stream.write(body); } }
@@ -90,6 +95,23 @@ public final class VaultApi {
         catch (HttpFailure e) { if (e.status == 404) return null; throw e; }
     }
     public void saveMetadata(String token, String id, byte[] ciphertext) throws Exception { request("PUT", "/v1/documents/" + id + "/metadata", ciphertext, token, null, false); }
+    public void updateMetadata(String token, String id, byte[] ciphertext, byte[] previous) throws Exception {
+        request("PUT", "/v1/documents/" + id + "/metadata", ciphertext, token, null, false,
+            ru.documentvault.sync.MetadataSync.revision(previous));
+    }
+    public java.util.List<TrashEntry> trash(String token, byte[] key) throws Exception {
+        JSONArray list = new JSONArray(new String(request("GET", "/v1/trash", null, token, null, false), StandardCharsets.UTF_8));
+        java.util.List<TrashEntry> entries = new java.util.ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.getJSONObject(i);
+            entries.add(new TrashEntry(item.getString("id"), item.getLong("expiresAt"), item.getBoolean("hasMetadata"),
+                id -> VaultCrypto.decrypt(key, request("GET", "/v1/trash/" + id + "/metadata", null, token, null, false), "metadata:" + id),
+                bytes -> new JSONObject(new String(bytes, StandardCharsets.UTF_8)).optString("name", "")));
+        }
+        return entries;
+    }
+    public void moveToTrash(String token, String id) throws Exception { request("POST", "/v1/trash/" + id, null, token, null, false); }
+    public void restore(String token, String id) throws Exception { request("POST", "/v1/trash/" + id + "/restore", null, token, null, false); }
     public void delete(String token, String id) throws Exception { request("DELETE", "/v1/documents/" + id, null, token, null, false); }
     public void logout(String token) throws Exception { request("DELETE", "/v1/sessions/current", null, token, null, false); }
 }

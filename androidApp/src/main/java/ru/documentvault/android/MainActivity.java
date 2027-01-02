@@ -1,5 +1,7 @@
 package ru.documentvault.android;
 
+import ru.documentvault.sync.DocumentOrder;
+import ru.documentvault.sync.IdleLock;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -90,6 +92,8 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> documentFolders = new java.util.HashMap<>();
     private final java.util.Set<String> savedFolders = new java.util.TreeSet<>();
     private String selectedFolder = null;
+    private DocumentOrder sortOrder = DocumentOrder.NEWEST;
+    private final IdleLock idle = new IdleLock();
     private boolean choosingFiles;
     private final java.util.Set<String> checkedFiles = new java.util.LinkedHashSet<>();
     private LinearLayout batchBar;
@@ -105,6 +109,27 @@ public final class MainActivity extends FragmentActivity {
     private DocumentDrag activeDocumentDrag;
     private String activeOcrId;
     private AlertDialog previewDialog;
+    private AlertDialog trashDialog;
+    private final java.util.Set<AlertDialog> vaultDialogs =
+        java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    private AlertDialog.Builder privateDialog() {
+        return new AlertDialog.Builder(this) {
+            @Override public AlertDialog create() {
+                AlertDialog dialog = super.create();
+                dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                vaultDialogs.add(dialog);
+                return dialog;
+            }
+        };
+    }
+
+    private void dismissVaultDialogs() {
+        for (AlertDialog dialog : new java.util.ArrayList<>(vaultDialogs))
+            if (dialog.isShowing()) dialog.dismiss();
+        vaultDialogs.clear();
+        trashDialog = null;
+    }
     private File pendingCapture;
     private BiometricKeyStore biometricStore;
     private SessionStore sessionStore;
@@ -115,7 +140,7 @@ public final class MainActivity extends FragmentActivity {
     private final java.util.Map<String, String> knownRevisions = new java.util.HashMap<>();
     private boolean syncChecking;
     private final Runnable syncTick = new Runnable() {
-        @Override public void run() { checkForRemoteChanges(); syncHandler.postDelayed(this, 5000); }
+        @Override public void run() { if (!lockIfIdle()) checkForRemoteChanges(); syncHandler.postDelayed(this, 5000); }
     };
     private boolean creatingAccount;
 
@@ -270,11 +295,26 @@ public final class MainActivity extends FragmentActivity {
             }
             @Override public void afterTextChanged(android.text.Editable text) { }
         });
-        vaultPanel.addView(label("Поиск по названию и тексту во всех папках", 12, muted(), false));
+        LinearLayout ordering = new LinearLayout(this);
+        ordering.setGravity(Gravity.CENTER_VERTICAL);
+        ordering.addView(label("Поиск во всех папках", 12, muted(), false), new LinearLayout.LayoutParams(0, -2, 1));
+        Button order = new Button(this); styleCompactButton(order);
+        order.setText(sortOrder.toString() + " ▾");
+        order.setOnClickListener(v -> {
+            DocumentOrder[] modes = DocumentOrder.values();
+            String[] labels = new String[modes.length];
+            for (int i = 0; i < modes.length; i++) labels[i] = modes[i].toString();
+            privateDialog().setTitle("Порядок файлов").setSingleChoiceItems(labels, sortOrder.ordinal(), (dialog, index) -> {
+                sortOrder = modes[index]; order.setText(sortOrder.toString() + " ▾"); dialog.dismiss(); renderDocuments();
+            }).show();
+        });
+        ordering.addView(order); vaultPanel.addView(ordering);
         space(vaultPanel, 4);
         LinearLayout folderHeader = new LinearLayout(this);
         folderHeader.setGravity(Gravity.CENTER_VERTICAL);
         folderHeader.addView(label("Папки", 17, ink(), true), new LinearLayout.LayoutParams(0, -2, 1));
+        Button trash = button(folderHeader, "Корзина", false, this::showTrash);
+        trash.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         Button refresh = button(folderHeader, "Обновить", false, this::refresh);
         refresh.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         refresh.setTextColor(color(R.color.vault_accent)); refresh.setBackground(pressable(Color.TRANSPARENT, 10));
@@ -468,6 +508,8 @@ public final class MainActivity extends FragmentActivity {
             if (query.isEmpty() ? selectedFolder == null || selectedFolder.equals(documentFolders.getOrDefault(id, ""))
                     : OcrSearch.matches(name + " " + documentText.getOrDefault(id, ""), query)) visible.add(i);
         }
+        if (sortOrder != DocumentOrder.NEWEST) visible.sort(sortOrder.comparator(
+            i -> i < documentNames.length ? documentNames[i] : documentIds[i], i -> documentExpiry.get(documentIds[i])));
         int matches = visible.size();
         if (masterKey == null || matches == 0) choosingFiles = false;
         java.util.Set<String> shown = new java.util.HashSet<>();
@@ -649,7 +691,7 @@ public final class MainActivity extends FragmentActivity {
         space(content, 8); content.addView(title); space(content, 5);
         content.addView(label(details(documentFolders.getOrDefault(id, ""), documentExpiry.get(id)), 13, muted(), false));
         space(content, 14);
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(scrollable(content)).setNegativeButton("Закрыть", null).create();
+        AlertDialog dialog = privateDialog().setView(scrollable(content)).setNegativeButton("Закрыть", null).create();
         button(content, "Открыть документ", true, () -> { dialog.dismiss(); preview(id); });
         section(content, "Организация");
         menuAction(content, dialog, "Переименовать", () -> renameDocument(id, name));
@@ -669,9 +711,37 @@ public final class MainActivity extends FragmentActivity {
         delete.setTextColor(color(R.color.vault_danger)); delete.setBackground(pressable(color(R.color.vault_danger_bg), 12));
         dialog.show(); return dialog;
     }
+    private void showTrash() {
+        if (masterKey == null || token == null || busy) return;
+        VaultApi client = api;
+        String session = token;
+        byte[] key = masterKey.clone();
+        runTask("Открываем корзину…", () -> {
+            try { return client.trash(session, key); } finally { Arrays.fill(key, (byte)0); }
+        }, entries -> {
+            if (!session.equals(token) || masterKey == null) return;
+            if (entries.isEmpty()) { status.setText("Корзина пуста."); return; }
+            String[] labels = new String[entries.size()];
+            for (int i = 0; i < entries.size(); i++) labels[i] = entries.get(i).toString();
+            trashDialog = privateDialog().setTitle("Корзина · 30 дней")
+                .setSingleChoiceItems(labels, 0, null).setNegativeButton("Отмена", null)
+                .setPositiveButton("Восстановить", (dialog, which) -> {
+                    if (!session.equals(token) || masterKey == null || busy) return;
+                    int index = ((AlertDialog)dialog).getListView().getCheckedItemPosition();
+                    if (index < 0) return;
+                    runTask("Восстанавливаем файл…", () -> {
+                        client.restore(session, entries.get(index).id); return true;
+                    }, ok -> {
+                        if (session.equals(token) && masterKey != null) {
+                            selectedFolder = null; searchField.setText(""); refresh("Файл восстановлен.");
+                        }
+                    });
+                }).show();
+        });
+    }
     private void confirmDelete(String id, String name) {
-        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("Удалить документ?")
-            .setMessage("«" + name + "» будет удалён с сервера и станет недоступен на всех устройствах. Восстановить его не получится.")
+        AlertDialog confirm = privateDialog().setTitle("Удалить документ?")
+            .setMessage("«" + name + "» будет перемещён в корзину на 30 дней.")
             .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (dialog, which) -> deleteDocument(id)).show();
         confirm.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(R.color.vault_danger));
     }
@@ -679,14 +749,14 @@ public final class MainActivity extends FragmentActivity {
         if (masterKey == null || token == null) return;
         VaultApi selectedApi = api; String selectedToken = token, identity = accountIdentity;
         runTask("Удаляем документ…", () -> {
-            selectedApi.delete(selectedToken, id);
+            selectedApi.moveToTrash(selectedToken, id);
             try { if (identity != null) new ReminderStore(getApplicationContext()).put(identity, id, ""); return true; }
             catch (Exception ignored) { return false; }
         }, reminderRemoved -> refresh(reminderRemoved ? "Документ удалён." : "Документ удалён. Не удалось обновить напоминания."));
     }
     private void renameDocument(String id, String oldName) {
         EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setText(oldName); input.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Переименовать документ").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        AlertDialog dialog = privateDialog().setTitle("Переименовать документ").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = input.getText().toString().trim();
             if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\") || name.getBytes(StandardCharsets.UTF_8).length > 240) { input.setError("Введите название до 240 байт без слешей."); return; }
@@ -706,7 +776,7 @@ public final class MainActivity extends FragmentActivity {
                 if (encrypted == null) data = new JSONObject();
                 else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
                 data.put("name", name); updated = data.toString().getBytes(StandardCharsets.UTF_8);
-                selectedApi.saveMetadata(selectedToken, id, VaultCrypto.encrypt(key, updated, "metadata:" + id)); return true;
+                selectedApi.updateMetadata(selectedToken, id, VaultCrypto.encrypt(key, updated, "metadata:" + id), encrypted); return true;
             } finally { Arrays.fill(key, (byte) 0); if (plain != null) Arrays.fill(plain, (byte) 0); if (updated != null) Arrays.fill(updated, (byte) 0); }
         }, ignored -> refresh("Документ переименован."));
     }
@@ -777,7 +847,7 @@ public final class MainActivity extends FragmentActivity {
         VaultApi selectedApi = api; String selectedToken = token;
         runTask("Разблокировка…", () -> selectedApi.unlock(selectedToken, password), key -> {
             if (masterKey != null) Arrays.fill(masterKey, (byte) 0);
-            masterKey = key; updateScreen(); status.setText("Хранилище разблокировано."); refresh();
+            masterKey = key; idle.touch(android.os.SystemClock.elapsedRealtime()); updateScreen(); status.setText("Хранилище разблокировано."); refresh();
         });
     }
     private void logout() {
@@ -785,7 +855,7 @@ public final class MainActivity extends FragmentActivity {
         VaultApi selectedApi = api; String selectedToken = token;
         runTask("Выход…", () -> { boolean revoked; try { selectedApi.logout(selectedToken); revoked = true; } catch (Exception e) { revoked = false; } sessionStore.clear(); return revoked; }, revoked -> {
             if (masterKey != null) Arrays.fill(masterKey, (byte) 0);
-            masterKey = null; token = null; api = null; accountIdentity = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText("");
+            dismissVaultDialogs(); masterKey = null; token = null; api = null; accountIdentity = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText("");
             renderDocuments(); updateScreen(); status.setText(revoked ? "Вы вышли из аккаунта." : "Вы вышли на этом устройстве. Сервер не подтвердил завершение сессии.");
         });
     }
@@ -897,17 +967,26 @@ public final class MainActivity extends FragmentActivity {
             });
         });
     }
-    @Override protected void onResume() { super.onResume(); syncHandler.removeCallbacks(syncTick); syncHandler.post(syncTick); }
+    private boolean lockIfIdle() {
+        if (masterKey == null || busy || !idle.expired(android.os.SystemClock.elapsedRealtime())) return false;
+        lock();
+        return true;
+    }
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        if (!lockIfIdle()) idle.touch(android.os.SystemClock.elapsedRealtime());
+    }
+    @Override protected void onResume() { super.onResume(); lockIfIdle(); syncHandler.removeCallbacks(syncTick); syncHandler.post(syncTick); }
     @Override protected void onPause() { syncHandler.removeCallbacks(syncTick); super.onPause(); }
     private void moveToFolder(String id) { chooseDestination(java.util.Collections.singletonList(id)); }
     private void chooseDestination(java.util.List<String> ids) {
         if (masterKey == null || token == null) return;
         java.util.Set<String> existing = new java.util.TreeSet<>(savedFolders); existing.addAll(documentFolders.values()); existing.remove("");
         java.util.List<String> choices = new java.util.ArrayList<>(); choices.add("Без папки"); choices.addAll(existing); choices.add("+ Новая папка");
-        new AlertDialog.Builder(this).setTitle(ids.size() == 1 ? "Переместить документ" : "Переместить файлов: " + ids.size()).setItems(choices.toArray(new String[0]), (dialog, which) -> {
+        privateDialog().setTitle(ids.size() == 1 ? "Переместить документ" : "Переместить файлов: " + ids.size()).setItems(choices.toArray(new String[0]), (dialog, which) -> {
             if (which == choices.size() - 1) {
                 EditText input = new EditText(this); styleDialogField(input); input.setSingleLine(true); input.setHint("Название папки");
-                new AlertDialog.Builder(this).setTitle("Новая папка").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Переместить", (d, w) -> {
+                privateDialog().setTitle("Новая папка").setView(inputBody(input)).setNegativeButton("Отмена", null).setPositiveButton("Переместить", (d, w) -> {
                     String value = input.getText().toString().trim();
                     if (value.isEmpty() || value.length() > 80 || value.contains("/") || value.contains("\\")) { status.setText("Название папки: от 1 до 80 символов, без слешей."); return; }
                     saveFolders(ids, value);
@@ -924,8 +1003,8 @@ public final class MainActivity extends FragmentActivity {
     private void confirmBatchDelete() {
         java.util.List<String> ids = new java.util.ArrayList<>(checkedFiles);
         if (ids.isEmpty()) return;
-        new AlertDialog.Builder(this).setTitle("Удалить файлов: " + ids.size() + "?")
-            .setMessage("Выбранные файлы будут удалены со всех устройств. Восстановить их не получится.")
+        privateDialog().setTitle("Удалить файлов: " + ids.size() + "?")
+            .setMessage("Файлы будут перемещены в корзину на 30 дней.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить", (dialog, which) -> applyBatch(ids, null)).show();
     }
@@ -939,7 +1018,7 @@ public final class MainActivity extends FragmentActivity {
             try {
                 for (String id : ids) {
                     if (Thread.currentThread().isInterrupted()) break;
-                    if (folder == null) selectedApi.delete(selectedToken, id);
+                    if (folder == null) selectedApi.moveToTrash(selectedToken, id);
                     else writeFolder(selectedApi, selectedToken, key, id, folder);
                     completed++;
                 }
@@ -966,7 +1045,7 @@ public final class MainActivity extends FragmentActivity {
             if (encrypted == null) data = new JSONObject();
             else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
             data.put("folder", folder); updated = data.toString().getBytes(StandardCharsets.UTF_8);
-            api.saveMetadata(token, id, VaultCrypto.encrypt(key, updated, "metadata:" + id));
+            api.updateMetadata(token, id, VaultCrypto.encrypt(key, updated, "metadata:" + id), encrypted);
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);
             if (updated != null) Arrays.fill(updated, (byte) 0);
@@ -978,7 +1057,7 @@ public final class MainActivity extends FragmentActivity {
         LinearLayout body = inputBody(input);
         space(body, 8);
         button(body, "Выбрать в календаре", false, () -> pickDate(input));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Срок действия")
+        AlertDialog dialog = privateDialog().setTitle("Срок действия")
                 .setMessage("Укажите дату или очистите поле, чтобы убрать срок.")
                 .setView(scrollable(body)).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -995,7 +1074,7 @@ public final class MainActivity extends FragmentActivity {
                         if (encrypted == null) data = new JSONObject().put("name", "").put("text", "");
                         else { plain = VaultCrypto.decrypt(key, encrypted, "metadata:" + id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
                         data.put("expiry", expiry); updated = data.toString().getBytes(StandardCharsets.UTF_8);
-                        selectedApi.saveMetadata(selectedToken, id, VaultCrypto.encrypt(key, updated, "metadata:" + id));
+                        selectedApi.updateMetadata(selectedToken, id, VaultCrypto.encrypt(key, updated, "metadata:" + id), encrypted);
                         if (identity != null) try { new ReminderStore(getApplicationContext()).put(identity, id, expiry); }
                         catch (Exception e) { return "Срок сохранён, но напоминание не настроено."; }
                         return "Срок сохранён.";
@@ -1071,7 +1150,7 @@ public final class MainActivity extends FragmentActivity {
                     byte[] recovered = authorized.doFinal(encrypted);
                     if (recovered.length != 32) { Arrays.fill(recovered, (byte) 0); throw new IllegalStateException("Некорректный ключ"); }
                     if (masterKey != null) Arrays.fill(masterKey, (byte) 0);
-                    masterKey = recovered; busy = false; updateScreen(); status.setText("Хранилище разблокировано."); refresh();
+                    masterKey = recovered; idle.touch(android.os.SystemClock.elapsedRealtime()); busy = false; updateScreen(); status.setText("Хранилище разблокировано."); refresh();
                 } catch (Exception e) { busy = false; status.setText("Не удалось разблокировать. Используйте пароль восстановления."); }
             }
             @Override public void onAuthenticationError(int code, @NonNull CharSequence message) { busy = false; status.setText("Биометрическое подтверждение: " + message); }
@@ -1222,7 +1301,7 @@ public final class MainActivity extends FragmentActivity {
         content.addView(label("Если изменить число слов, для наложения понадобится повторное распознавание.", 13, muted(), false));
         space(content, 8);
         EditText text = new EditText(this); styleDialogField(text); text.setText(result.text); text.setGravity(Gravity.TOP | Gravity.START); text.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES); content.addView(text, new LinearLayout.LayoutParams(-1, dp(180)));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Проверьте текст").setView(scrollable(content))
+        AlertDialog dialog = privateDialog().setTitle("Проверьте текст").setView(scrollable(content))
             .setNegativeButton("Не сохранять", (ignoredDialog, which) -> refresh("Текст OCR не сохранён."))
             .setPositiveButton("Сохранить", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -1244,10 +1323,11 @@ public final class MainActivity extends FragmentActivity {
             try {
                 byte[] old = selectedApi.metadata(selectedToken, result.id); JSONObject data;
                 if (old == null) data = new JSONObject(); else { plain = VaultCrypto.decrypt(key, old, "metadata:" + result.id); data = new JSONObject(new String(plain, StandardCharsets.UTF_8)); }
-                data.put("name", result.name).put("text", result.text).put("expiry", expiry);
+                if (!data.has("name")) data.put("name", result.name);
+                data.put("text", result.text).put("expiry", expiry);
                 if (result.layout == null) data.remove("ocrLayout"); else data.put("ocrLayout", new JSONObject(result.layout));
                 bytes = data.toString().getBytes(StandardCharsets.UTF_8);
-                selectedApi.saveMetadata(selectedToken, result.id, VaultCrypto.encrypt(key, bytes, "metadata:" + result.id));
+                selectedApi.updateMetadata(selectedToken, result.id, VaultCrypto.encrypt(key, bytes, "metadata:" + result.id), old);
                 if (identity != null) try { new ReminderStore(getApplicationContext()).put(identity, result.id, expiry); }
                     catch (Exception e) { return "Данные сохранены, но напоминание не настроено."; }
                 return expiry.isEmpty() ? "Текст сохранён. Срок действия автоматически не найден." : "Текст сохранён. Срок действия: " + expiry + ". Проверьте его в документе.";
@@ -1257,7 +1337,7 @@ public final class MainActivity extends FragmentActivity {
     private void chooseDocument() {
         if (token == null || masterKey == null) { status.setText("Войдите и разблокируйте хранилище."); return; }
         if (documentIds.length == 0) { status.setText("Обновите список документов."); return; }
-        new AlertDialog.Builder(this).setTitle("Выберите документ")
+        privateDialog().setTitle("Выберите документ")
             .setItems(documentIds, (dialog, selected) -> download(documentIds[selected])).setNegativeButton("Отмена", null).show();
     }
     private void download(String id) {
@@ -1289,7 +1369,7 @@ public final class MainActivity extends FragmentActivity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
-        AlertDialog export = new AlertDialog.Builder(this).setTitle("Экспорт документа").setView(scrollable(panel))
+        AlertDialog export = privateDialog().setTitle("Экспорт документа").setView(scrollable(panel))
                 .setNegativeButton("Отмена", null).setPositiveButton("Экспорт", null).create();
         export.setOnShowListener(ignored -> export.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             DocumentExport.Format chosen = DocumentExport.Format.values()[format.getSelectedItemPosition()];
@@ -1394,7 +1474,7 @@ public final class MainActivity extends FragmentActivity {
             LinearLayout content = previewBody(view, false);
             addZoomControls(content, view);
             if (file.ocrLayout != null) content.addView(label("Удерживайте слово и проведите по тексту, чтобы выделить.", 12, muted(), false));
-            previewDialog = new AlertDialog.Builder(this).setTitle(file.name).setView(content).setPositiveButton("Закрыть", null).create();
+            previewDialog = privateDialog().setTitle(file.name).setView(content).setPositiveButton("Закрыть", null).create();
             previewDialog.setOnDismissListener(d -> { view.setOcrLayout(null); view.setImageDrawable(null); image.recycle(); previewDialog = null; }); previewDialog.show();
         } catch (Exception e) { status.setText("Просмотр: " + e.getMessage()); }
         finally { Arrays.fill(file.content, (byte) 0); }
@@ -1459,7 +1539,7 @@ public final class MainActivity extends FragmentActivity {
                 });
             } catch (Exception e) { status.setText("Не удалось открыть страницу PDF."); } };
             previous.setOnClickListener(v -> { if (page[0] > 0) { page[0]--; render.run(); } }); next.setOnClickListener(v -> { if (page[0] + 1 < pdf.getPageCount()) { page[0]++; render.run(); } });
-            previewDialog = new AlertDialog.Builder(this).setTitle(file.name).setView(content).setPositiveButton("Закрыть", null).create();
+            previewDialog = privateDialog().setTitle(file.name).setView(content).setPositiveButton("Закрыть", null).create();
             previewDialog.setOnDismissListener(d -> { closed[0] = true; image.setOcrLayout(null); image.setImageDrawable(null); if (shown[0] != null) shown[0].recycle(); pdf.close(); try { opened.close(); } catch (java.io.IOException ignored) { } temporary.delete(); previewDialog = null; });
             previewDialog.show(); render.run();
         } catch (Exception e) { if (renderer != null) renderer.close(); if (descriptor != null) try { descriptor.close(); } catch (java.io.IOException ignored) { } temporary.delete(); throw e; }
@@ -1484,6 +1564,6 @@ public final class MainActivity extends FragmentActivity {
             return out.toByteArray();
         }
     }
-    private void lock() { activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
-    @Override protected void onDestroy() { activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; token = null; executor.shutdownNow(); super.onDestroy(); }
+    private void lock() { dismissVaultDialogs(); activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; activeOcrId = null; documentIds = new String[0]; documentNames = new String[0]; documentExpiry.clear(); documentText.clear(); documentFolders.clear(); savedFolders.clear(); selectedFolder = null; searchField.setText(""); renderDocuments(); updateScreen(); status.setText("Хранилище заблокировано."); }
+    @Override protected void onDestroy() { dismissVaultDialogs(); activeDocumentDrag=null; if (previewDialog != null) previewDialog.dismiss(); if (masterKey != null) Arrays.fill(masterKey, (byte) 0); if (pendingDocument != null) Arrays.fill(pendingDocument, (byte) 0); masterKey = null; pendingDocument = null; token = null; executor.shutdownNow(); super.onDestroy(); }
 }
